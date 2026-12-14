@@ -9,8 +9,11 @@ struct CertificatesView: View {
     @Environment(\.tAppIOSPalette) var palette
 
     @State private var showImportSheet: Bool = false
+    @State private var showZipPackImporter: Bool = false
+    @State private var showUDIDHelp: Bool = false
     @State private var detailCert: CertificateRecord?
     @State private var isCheckingAll: Bool = false
+    @State private var alertMessage: String?
 
     var body: some View {
         NavigationStack {
@@ -20,6 +23,8 @@ struct CertificatesView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         headerRow
+
+                        quickActionRow
 
                         if store.certificates.isEmpty {
                             emptyCard
@@ -50,11 +55,25 @@ struct CertificatesView: View {
                 }
             }
             .navigationBarHidden(true)
-            .sheet(isPresented: $showImportSheet) {
-                ImportCertSheet()
+            .sheet(isPresented: $showImportSheet) { ImportCertSheet() }
+            .sheet(isPresented: $showUDIDHelp) { UDIDHelperSheet() }
+            .sheet(item: $detailCert) { cert in CertDetailSheet(cert: cert) }
+            .fileImporter(isPresented: $showZipPackImporter, allowedContentTypes: [.item]) { res in
+                if case .success(let url) = res {
+                    let accessed = url.startAccessingSecurityScopedResource()
+                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                    do {
+                        let imported = try MobileProvisionParser.importCertificatePack(from: url, into: store)
+                        alertMessage = L10n.t("Đã nhập gói chứng chỉ \(imported.name) (\(imported.profileType)).", "Imported cert pack \(imported.name).", lang: store.language)
+                    } catch {
+                        alertMessage = error.localizedDescription
+                    }
+                }
             }
-            .sheet(item: $detailCert) { cert in
-                CertDetailSheet(cert: cert)
+            .alert("T-Sign", isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(alertMessage ?? "")
             }
         }
     }
@@ -65,7 +84,7 @@ struct CertificatesView: View {
                 Text(L10n.t("Chứng chỉ", "Certificates", lang: store.language))
                     .font(.system(size: 32, weight: .bold))
                     .foregroundStyle(palette.primaryText)
-                Text(L10n.t("Quản lý .p12, .mobileprovision & kiểm tra OCSP", "Manage .p12, profiles & live Apple OCSP check", lang: store.language))
+                Text(L10n.t("Quản lý .p12, gói .zip/.ksign & kiểm tra OCSP", "Manage .p12, .zip cert packs & live Apple OCSP check", lang: store.language))
                     .font(.system(size: 13))
                     .foregroundStyle(palette.secondaryText)
             }
@@ -90,8 +109,42 @@ struct CertificatesView: View {
                 .buttonStyle(.plain)
             }
 
-            Button { showImportSheet = true } label: {
+            Menu {
+                Button { showImportSheet = true } label: {
+                    Label(L10n.t("Nhập cặp .p12 + .mobileprovision", "Import .p12 + .mobileprovision", lang: store.language), systemImage: "key.fill")
+                }
+                Button { showZipPackImporter = true } label: {
+                    Label(L10n.t("Nhập gói .zip / .ksign (tự đọc mật khẩu)", "Import .zip / .ksign Pack (Auto Password)", lang: store.language), systemImage: "doc.zipper")
+                }
+                Button { showUDIDHelp = true } label: {
+                    Label(L10n.t("Hướng dẫn lấy UDID thiết bị", "Get Device UDID Helper", lang: store.language), systemImage: "iphone.gen3")
+                }
+            } label: {
                 TAppIOSCircleToolbarButton(systemName: "plus", palette: palette, tint: palette.accent)
+            }
+        }
+    }
+
+    private var quickActionRow: some View {
+        HStack(spacing: 10) {
+            Button { showZipPackImporter = true } label: {
+                Label(L10n.t("Nhập nhanh gói .zip", "Import .zip Pack", lang: store.language), systemImage: "doc.zipper")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(palette.accent)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .background(palette.editPillBg)
+                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            }
+            .buttonStyle(.plain)
+
+            Button { showUDIDHelp = true } label: {
+                Label("UDID Helper", systemImage: "qrcode")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(palette.primaryText)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .tAppBorderlessCard(palette: palette, cornerRadius: 13)
             }
             .buttonStyle(.plain)
         }
@@ -110,7 +163,7 @@ struct CertificatesView: View {
                 .font(.system(size: 18, weight: .bold))
                 .foregroundStyle(palette.primaryText)
 
-            Text(L10n.t("Nhập cặp file .p12 và .mobileprovision để ký ứng dụng trực tiếp trên iPhone/iPad.", "Import a .p12 and .mobileprovision pair to sign IPAs directly on-device.", lang: store.language))
+            Text(L10n.t("Nhập cặp file .p12 + .mobileprovision hoặc chọn gói .zip / .ksign để tự động giải nén và điền mật khẩu.", "Import a .p12 + .mobileprovision pair or a .zip/.ksign pack for automatic password discovery.", lang: store.language))
                 .font(.system(size: 13.5))
                 .foregroundStyle(palette.secondaryText)
                 .multilineTextAlignment(.center)
@@ -164,7 +217,7 @@ private struct CertificateCard: View {
                         .font(.system(size: 16, weight: .bold))
                         .foregroundStyle(palette.primaryText)
                         .lineLimit(1)
-                    Text("\(cert.teamName) (\(cert.teamID))")
+                    Text("\(cert.teamName) (\(cert.teamID)) · \(cert.profileType)")
                         .font(.system(size: 12.5))
                         .foregroundStyle(palette.secondaryText)
                         .lineLimit(1)
@@ -372,11 +425,25 @@ struct CertDetailSheet: View {
                             VStack(spacing: 0) {
                                 row("Team", "\(cert.teamName) (\(cert.teamID))")
                                 divider
+                                row(L10n.t("Loại", "Type", lang: store.language), cert.profileType)
+                                divider
                                 row("App ID", cert.appIDName)
                                 divider
-                                row("Hết hạn", DateFormatter.localizedString(from: cert.expirationDate, dateStyle: .medium, timeStyle: .none))
+                                row(L10n.t("Hết hạn", "Expires", lang: store.language), DateFormatter.localizedString(from: cert.expirationDate, dateStyle: .medium, timeStyle: .none))
                                 divider
                                 row("OCSP", "\(cert.ocspStatus.label(store.language)) \(cert.lastCheckMessage ?? "")")
+                            }
+                        }
+
+                        if !cert.entitlementsSummary.isEmpty {
+                            TAppIOSGroupedSection(title: L10n.t("Quyền hạn chi tiết (Entitlements)", "Entitlements Summary", lang: store.language), palette: palette) {
+                                VStack(spacing: 0) {
+                                    let sorted = cert.entitlementsSummary.sorted(by: { $0.key < $1.key })
+                                    ForEach(Array(sorted.enumerated()), id: \.element.key) { idx, kv in
+                                        row(kv.key, kv.value)
+                                        if idx < sorted.count - 1 { divider }
+                                    }
+                                }
                             }
                         }
 
@@ -408,7 +475,7 @@ struct CertDetailSheet: View {
                         }
 
                         if !cert.entitlementsText.isEmpty {
-                            TAppIOSGroupedSection(title: "Entitlements", palette: palette) {
+                            TAppIOSGroupedSection(title: "Raw XML", palette: palette) {
                                 Text(cert.entitlementsText)
                                     .font(.system(size: 11.5, design: .monospaced))
                                     .foregroundStyle(palette.primaryText)
@@ -448,5 +515,59 @@ struct CertDetailSheet: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
+    }
+}
+
+private struct UDIDHelperSheet: View {
+    @EnvironmentObject var store: WorkspaceStore
+    @Environment(\.tAppIOSPalette) var palette
+    @Environment(\.dismiss) var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                palette.canvas.ignoresSafeArea()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        TAppIOSGroupedSection(
+                            title: L10n.t("Cách lấy UDID iPhone / iPad", "How to Get Device UDID", lang: store.language),
+                            palette: palette
+                        ) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text(L10n.t(
+                                    "Apple không cho phép ứng dụng iOS đọc trực tiếp UDID phần cứng từ bên trong app. Bạn có thể lấy UDID chính xác trong 10 giây bằng Safari (hồ sơ cấu hình .mobileconfig) hoặc Finder/iTunes trên máy tính.",
+                                    "Apple restricts apps from reading hardware UDID directly. Use Safari configuration profile (udid.tech) or Finder on Mac to view & copy your 40/25-char UDID.",
+                                    lang: store.language
+                                ))
+                                .font(.system(size: 14))
+                                .foregroundStyle(palette.primaryText)
+                                .lineSpacing(4)
+
+                                if let url = URL(string: "https://udid.tech") {
+                                    Link(destination: url) {
+                                        Label(L10n.t("Mở udid.tech trong Safari", "Open udid.tech in Safari", lang: store.language), systemImage: "safari.fill")
+                                            .font(.system(size: 15, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 13)
+                                            .background(palette.accent)
+                                            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                                    }
+                                }
+                            }
+                            .padding(14)
+                        }
+                    }
+                    .padding(16)
+                }
+            }
+            .navigationTitle("UDID Helper")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(L10n.t("Đóng", "Close", lang: store.language)) { dismiss() }
+                }
+            }
+        }
     }
 }

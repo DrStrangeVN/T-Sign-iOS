@@ -162,7 +162,15 @@ struct AppDetailSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(L10n.t("Đóng", "Close", lang: store.language)) { dismiss() }
+                    HStack(spacing: 12) {
+                        Button {
+                            store.toggleFavorite(app.bundleIdentifier)
+                        } label: {
+                            Image(systemName: store.isFavorite(app.bundleIdentifier) ? "star.fill" : "star")
+                                .foregroundStyle(store.isFavorite(app.bundleIdentifier) ? palette.warning : palette.accent)
+                        }
+                        Button(L10n.t("Đóng", "Close", lang: store.language)) { dismiss() }
+                    }
                 }
             }
         }

@@ -1,6 +1,12 @@
 {
   "sources": [
     {
+      "name": "T-Sign Official",
+      "url": "https://raw.githubusercontent.com/DrStrangeVN/T-Sign-iOS/main/app-repo.json",
+      "category": "Signers",
+      "description": "T-Sign official releases & OTA updates"
+    },
+    {
       "name": "AltStore Official",
       "url": "https://apps.altstore.io",
       "category": "Official",
@@ -20,7 +26,7 @@
     },
     {
       "name": "Feather Repository",
-      "url": "https://raw.githubusercontent.com/claration/feather/main/app-repo.json",
+      "url": "https://raw.githubusercontent.com/khcrysalis/Feather/main/app-repo.json",
       "category": "Signers",
       "description": "Official Feather releases"
     },
@@ -43,6 +49,12 @@
       "description": "Multi-system retro console emulator"
     },
     {
+      "name": "OatmealDome (DolphiniOS)",
+      "url": "https://altstore.oatmealdome.me",
+      "category": "Emulators",
+      "description": "GameCube & Wii emulator builds"
+    },
+    {
       "name": "RandomSource",
       "url": "https://randomblock1.com/altstore/apps.json",
       "category": "Utilities",
@@ -55,16 +67,34 @@
       "description": "Large curated open IPA catalog"
     },
     {
+      "name": "Quantum Source++",
+      "url": "https://quarksources.github.io/dist/quantumsource++.min.json",
+      "category": "Community",
+      "description": "Expanded Quantum community IPA catalog"
+    },
+    {
       "name": "WuXu's Library",
       "url": "https://wuxu1.github.io/wuxu-complete.json",
       "category": "Community",
       "description": "Popular community utilities & apps"
     },
     {
+      "name": "swaggyP36000 Library",
+      "url": "https://raw.githubusercontent.com/swaggyP36000/TrollStore-IPAs/main/apps.json",
+      "category": "Community",
+      "description": "130+ open-source & utility IPAs"
+    },
+    {
       "name": "DriftyWinds Repo",
       "url": "https://raw.githubusercontent.com/driftywinds/driftywinds.github.io/master/AltStore/apps.json",
       "category": "Utilities",
       "description": "Tweaked & utility IPA builds"
+    },
+    {
+      "name": "YTLitePlus Official",
+      "url": "https://raw.githubusercontent.com/Balackburn/YTLitePlusAltstore/main/apps.json",
+      "category": "Utilities",
+      "description": "Open-source YTLitePlus builds & news"
     },
     {
       "name": "iSH Shell",

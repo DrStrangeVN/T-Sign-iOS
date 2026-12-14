@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 struct LibraryView: View {
     @EnvironmentObject var store: WorkspaceStore
+    @EnvironmentObject var sourceEngine: SourceEngine
     @EnvironmentObject var downloader: TurboDownloadManager
     @EnvironmentObject var signer: TSignEngine
     @Environment(\.tAppIOSPalette) var palette
@@ -17,18 +18,33 @@ struct LibraryView: View {
         case downloads = 2
     }
 
+    struct SigningRequest: Identifiable {
+        let id = UUID()
+        let item: LocalIPAItem
+        let initialOptions: SigningOptions?
+    }
+
     @State private var segment: Segment = .unsigned
     @State private var searchText: String = ""
     @State private var showFileImporter: Bool = false
     @State private var showURLDownloader: Bool = false
+    @State private var showWebBrowser: Bool = false
     @State private var directDownloadURL: String = ""
-    @State private var signingTarget: LocalIPAItem?
+    @State private var signingRequest: SigningRequest?
     @State private var inspectTarget: LocalIPAItem?
     @State private var selectedIDs: Set<UUID> = []
     @State private var isSelectionMode: Bool = false
     @State private var showBatchSign: Bool = false
     @State private var shareURL: URL?
     @State private var errorMessage: String?
+
+    private var availableUpdatesByBundleID: [String: InstalledAppUpdate] {
+        var map: [String: InstalledAppUpdate] = [:]
+        for upd in sourceEngine.availableAppUpdates(for: store.localIPAs) {
+            map[upd.localIPA.bundleIdentifier.lowercased()] = upd
+        }
+        return map
+    }
 
     private var filteredIPAs: [LocalIPAItem] {
         let wantSigned = (segment == .signed)
@@ -62,23 +78,20 @@ struct LibraryView: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
-                    .padding(.bottom, 16)
+                    .padding(.bottom, 22)
                 }
                 .safeAreaInset(edge: .bottom) {
                     if isSelectionMode && !selectedIDs.isEmpty {
                         batchActionBar
                             .padding(.horizontal, 16)
                             .padding(.top, 6)
-                            .padding(.bottom, 8)
+                            .padding(.bottom, 10)
                     } else {
-                        TAppIOSBottomGlassSearchBar(
+                        TAppIOSFloatingSearchContainer(
                             text: $searchText,
                             placeholder: L10n.t("Lọc thư viện IPA...", "Filter IPA library...", lang: store.language),
                             palette: palette
                         )
-                        .padding(.horizontal, 16)
-                        .padding(.top, 6)
-                        .padding(.bottom, 8)
                     }
                 }
             }
@@ -102,8 +115,8 @@ struct LibraryView: View {
                 }
                 Button(L10n.t("Huỷ", "Cancel", lang: store.language), role: .cancel) { directDownloadURL = "" }
             }
-            .sheet(item: $signingTarget) { item in
-                SigningStudioSheet(item: item) { signedItem in
+            .sheet(item: $signingRequest) { req in
+                SigningStudioSheet(item: req.item, initialOptions: req.initialOptions) { signedItem in
                     segment = .signed
                     if store.autoInstallAfterSign {
                         pendingOTAItem = signedItem
@@ -120,6 +133,9 @@ struct LibraryView: View {
                     selectedIDs.removeAll()
                     segment = .signed
                 }
+            }
+            .sheet(isPresented: $showWebBrowser) {
+                WebSnifferBrowserView()
             }
             .sheet(item: Binding(
                 get: { shareURL.map { ShareFileWrapper(url: $0) } },
@@ -141,11 +157,16 @@ struct LibraryView: View {
                 Text(L10n.t("Thư viện", "Library", lang: store.language))
                     .font(.system(size: 32, weight: .bold))
                     .foregroundStyle(palette.primaryText)
-                Text(L10n.t("Nhập, chỉnh sửa, ký hàng loạt & cài OTA", "Import, customize, batch sign & OTA install", lang: store.language))
+                Text(L10n.t("Nhập, nhân bản, ký hàng loạt & cài OTA", "Import, clone, batch sign & OTA install", lang: store.language))
                     .font(.system(size: 13))
                     .foregroundStyle(palette.secondaryText)
             }
             Spacer()
+
+            Button { showWebBrowser = true } label: {
+                TAppIOSCircleToolbarButton(systemName: "safari.fill", palette: palette)
+            }
+            .buttonStyle(.plain)
 
             if segment != .downloads && !filteredIPAs.isEmpty {
                 Button {
@@ -164,15 +185,14 @@ struct LibraryView: View {
             }
 
             Menu {
-                Button {
-                    showFileImporter = true
-                } label: {
+                Button { showFileImporter = true } label: {
                     Label(L10n.t("Nhập IPA từ Tệp (Files)", "Import IPA from Files", lang: store.language), systemImage: "folder.badge.plus")
                 }
-                Button {
-                    showURLDownloader = true
-                } label: {
+                Button { showURLDownloader = true } label: {
                     Label(L10n.t("Tải IPA từ đường dẫn URL", "Download from Direct URL", lang: store.language), systemImage: "link.badge.plus")
+                }
+                Button { showWebBrowser = true } label: {
+                    Label(L10n.t("Mở Trình duyệt Bắt IPA", "Open Web IPA Sniffer", lang: store.language), systemImage: "safari.fill")
                 }
             } label: {
                 TAppIOSCircleToolbarButton(systemName: "plus", palette: palette, tint: palette.accent)
@@ -237,8 +257,10 @@ struct LibraryView: View {
             } else {
                 LazyVStack(spacing: 10) {
                     ForEach(filteredIPAs) { item in
+                        let appUpdate = availableUpdatesByBundleID[item.bundleIdentifier.lowercased()]
                         LocalIPACard(
                             item: item,
+                            updateAvailableVersion: appUpdate?.latestVersion,
                             language: store.language,
                             isSelectionMode: isSelectionMode,
                             isSelected: selectedIDs.contains(item.id),
@@ -246,7 +268,8 @@ struct LibraryView: View {
                                 if selectedIDs.contains(item.id) { selectedIDs.remove(item.id) }
                                 else { selectedIDs.insert(item.id) }
                             },
-                            onSign: { signingTarget = item },
+                            onSign: { signingRequest = SigningRequest(item: item, initialOptions: nil) },
+                            onClone: { signingRequest = SigningRequest(item: item, initialOptions: cloneOptions(for: item)) },
                             onInstall: { pendingOTAItem = item },
                             onInspect: { inspectTarget = item },
                             onShare: { shareURL = store.ipaURL(for: item) },
@@ -256,6 +279,16 @@ struct LibraryView: View {
                 }
             }
         }
+    }
+
+    private func cloneOptions(for item: LocalIPAItem) -> SigningOptions {
+        var opts = SigningOptions.fromDefaults(store.signingDefaults)
+        opts.displayName = "\(item.displayName) 2"
+        let suffix = String(UUID().uuidString.prefix(4)).lowercased()
+        opts.bundleIdentifier = "\(item.bundleIdentifier).clone.\(suffix)"
+        opts.version = item.version
+        opts.iconBadgeText = "2"
+        return opts
     }
 
     private var downloadsSection: some View {
@@ -374,11 +407,13 @@ struct LibraryView: View {
 
 private struct LocalIPACard: View {
     let item: LocalIPAItem
+    let updateAvailableVersion: String?
     let language: AppLanguage
     let isSelectionMode: Bool
     let isSelected: Bool
     let onToggleSelect: () -> Void
     let onSign: () -> Void
+    let onClone: () -> Void
     let onInstall: () -> Void
     let onInspect: () -> Void
     let onShare: () -> Void
@@ -407,10 +442,21 @@ private struct LocalIPACard: View {
             )
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(item.displayName)
-                    .font(.system(size: 15.5, weight: .semibold))
-                    .foregroundStyle(palette.primaryText)
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(item.displayName)
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(palette.primaryText)
+                        .lineLimit(1)
+
+                    if let newVer = updateAvailableVersion {
+                        Text("-> v\(newVer)")
+                            .font(.system(size: 10, weight: .bold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(palette.accent))
+                    }
+                }
 
                 Text(item.bundleIdentifier)
                     .font(.system(size: 11.5, design: .monospaced))
@@ -450,6 +496,9 @@ private struct LocalIPACard: View {
                 Menu {
                     Button(action: onSign) {
                         Label(L10n.t("Ký lại / Tuỳ chỉnh", "Re-sign / Customize", lang: language), systemImage: "signature")
+                    }
+                    Button(action: onClone) {
+                        Label(L10n.t("Nhân bản ứng dụng (Clone + Badge)", "Clone App (New ID + Badge)", lang: language), systemImage: "doc.on.doc")
                     }
                     if item.isSigned {
                         Button(action: onInstall) {

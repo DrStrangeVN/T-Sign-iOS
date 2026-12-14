@@ -7,12 +7,17 @@ import UniformTypeIdentifiers
 struct ToolsView: View {
     @EnvironmentObject var store: WorkspaceStore
     @EnvironmentObject var wifiServer: WiFiUploaderServer
+    @EnvironmentObject var updater: AppUpdateManager
     @Environment(\.tAppIOSPalette) var palette
 
     @State private var showWiFiSheet: Bool = false
+    @State private var showWebBrowser: Bool = false
     @State private var showTweakVault: Bool = false
     @State private var showFileManager: Bool = false
+    @State private var showSigningDefaults: Bool = false
     @State private var showLogs: Bool = false
+    @State private var showStorageManager: Bool = false
+    @State private var showCustomP12Picker: Bool = false
     @State private var shareBackupURL: URL?
     @State private var alertMessage: String?
 
@@ -30,6 +35,8 @@ struct ToolsView: View {
                     VStack(alignment: .leading, spacing: 20) {
                         headerRow
 
+                        otaUpdaterSection
+
                         LazyVGrid(columns: columns, spacing: 12) {
                             Button { showWiFiSheet = true } label: {
                                 TAppIOSBentoShortcutCard(
@@ -38,11 +45,19 @@ struct ToolsView: View {
                                     statusActive: wifiServer.isRunning,
                                     palette: palette
                                 ) {
-                                    BentoSolidVectorGlyph(
-                                        systemName: "wifi",
-                                        topColor: palette.accent,
-                                        bottomColor: palette.accent.opacity(0.75)
-                                    )
+                                    BentoSolidVectorGlyph(systemName: "wifi", topColor: palette.accent, bottomColor: palette.accent.opacity(0.75))
+                                }
+                            }
+                            .buttonStyle(.plain)
+
+                            Button { showWebBrowser = true } label: {
+                                TAppIOSBentoShortcutCard(
+                                    title: L10n.t("Trình duyệt Bắt IPA", "IPA Sniffer Browser", lang: store.language),
+                                    subtitle: "WKWebView",
+                                    statusActive: nil,
+                                    palette: palette
+                                ) {
+                                    BentoSolidVectorGlyph(systemName: "safari.fill", topColor: Color(tAppHex: 0x0EA5E9), bottomColor: Color(tAppHex: 0x0284C7))
                                 }
                             }
                             .buttonStyle(.plain)
@@ -54,27 +69,31 @@ struct ToolsView: View {
                                     statusActive: !store.tweaks.isEmpty,
                                     palette: palette
                                 ) {
-                                    BentoSolidVectorGlyph(
-                                        systemName: "puzzlepiece.extension.fill",
-                                        topColor: Color(tAppHex: 0x3D68FF),
-                                        bottomColor: Color(tAppHex: 0x254EDB)
-                                    )
+                                    BentoSolidVectorGlyph(systemName: "puzzlepiece.extension.fill", topColor: Color(tAppHex: 0x3D68FF), bottomColor: Color(tAppHex: 0x254EDB))
                                 }
                             }
                             .buttonStyle(.plain)
 
                             Button { showFileManager = true } label: {
                                 TAppIOSBentoShortcutCard(
-                                    title: L10n.t("Quản lý Tệp", "File Manager", lang: store.language),
-                                    subtitle: ByteCountFormatter.string(fromByteCount: store.totalWorkspaceSize(), countStyle: .file),
+                                    title: L10n.t("Quản lý Tệp Pro", "File Manager Pro", lang: store.language),
+                                    subtitle: "Plist · Hex · Zip",
                                     statusActive: nil,
                                     palette: palette
                                 ) {
-                                    BentoSolidVectorGlyph(
-                                        systemName: "folder.fill",
-                                        topColor: Color(tAppHex: 0xF59E0B),
-                                        bottomColor: Color(tAppHex: 0xD97706)
-                                    )
+                                    BentoSolidVectorGlyph(systemName: "folder.fill", topColor: Color(tAppHex: 0xF59E0B), bottomColor: Color(tAppHex: 0xD97706))
+                                }
+                            }
+                            .buttonStyle(.plain)
+
+                            Button { showSigningDefaults = true } label: {
+                                TAppIOSBentoShortcutCard(
+                                    title: L10n.t("Mặc định Ký & PPQ", "Signing Defaults", lang: store.language),
+                                    subtitle: store.signingDefaults.defaultCompression.label(store.language),
+                                    statusActive: store.signingDefaults.ppqProtection,
+                                    palette: palette
+                                ) {
+                                    BentoSolidVectorGlyph(systemName: "slider.horizontal.3", topColor: Color(tAppHex: 0x8B5CF6), bottomColor: Color(tAppHex: 0x6D28D9))
                                 }
                             }
                             .buttonStyle(.plain)
@@ -86,11 +105,7 @@ struct ToolsView: View {
                                     statusActive: nil,
                                     palette: palette
                                 ) {
-                                    BentoSolidVectorGlyph(
-                                        systemName: "terminal.fill",
-                                        topColor: Color(tAppHex: 0x10B981),
-                                        bottomColor: Color(tAppHex: 0x059669)
-                                    )
+                                    BentoSolidVectorGlyph(systemName: "terminal.fill", topColor: Color(tAppHex: 0x10B981), bottomColor: Color(tAppHex: 0x059669))
                                 }
                             }
                             .buttonStyle(.plain)
@@ -169,6 +184,20 @@ struct ToolsView: View {
                                 }
                                 .tint(palette.accent)
                                 .padding(.trailing, 14)
+
+                                Rectangle().fill(palette.divider).frame(height: 0.67).padding(.leading, 56)
+
+                                Button { showCustomP12Picker = true } label: {
+                                    TAppIOSSettingsRow(
+                                        icon: "lock.shield.fill",
+                                        iconColor: Color(tAppHex: 0x0EA5E9),
+                                        title: L10n.t("TLS P12 cho Máy chủ OTA", "Custom OTA Server TLS .p12", lang: store.language),
+                                        subtitle: store.customBackloopP12FileName ?? "backloop.dev (Built-in)",
+                                        palette: palette,
+                                        showDivider: false
+                                    )
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
 
@@ -186,10 +215,21 @@ struct ToolsView: View {
                         }
 
                         TAppIOSGroupedSection(
-                            title: L10n.t("Sao lưu & Dọn dẹp", "Backup & Maintenance", lang: store.language),
+                            title: L10n.t("Sao lưu & Bộ nhớ", "Backup & Storage", lang: store.language),
                             palette: palette
                         ) {
                             VStack(spacing: 0) {
+                                Button { showStorageManager = true } label: {
+                                    TAppIOSSettingsRow(
+                                        icon: "internaldrive.fill",
+                                        iconColor: Color(tAppHex: 0xF59E0B),
+                                        title: L10n.t("Quản lý dung lượng & Đặt lại", "Storage Breakdown & Reset", lang: store.language),
+                                        subtitle: ByteCountFormatter.string(fromByteCount: store.totalWorkspaceSize(), countStyle: .file),
+                                        palette: palette
+                                    )
+                                }
+                                .buttonStyle(.plain)
+
                                 Button {
                                     do {
                                         shareBackupURL = try store.exportWorkspaceBackup()
@@ -231,9 +271,25 @@ struct ToolsView: View {
             }
             .navigationBarHidden(true)
             .sheet(isPresented: $showWiFiSheet) { WiFiUploaderSheet() }
+            .sheet(isPresented: $showWebBrowser) { WebSnifferBrowserView() }
             .sheet(isPresented: $showTweakVault) { TweakVaultView() }
-            .sheet(isPresented: $showFileManager) { FileManagerView() }
+            .sheet(isPresented: $showFileManager) { FileManagerProView() }
+            .sheet(isPresented: $showSigningDefaults) { SigningDefaultsSheet() }
             .sheet(isPresented: $showLogs) { ConsoleLogsView() }
+            .sheet(isPresented: $showStorageManager) { StorageManagerSheet() }
+            .fileImporter(isPresented: $showCustomP12Picker, allowedContentTypes: [.item]) { res in
+                if case .success(let url) = res {
+                    let accessed = url.startAccessingSecurityScopedResource()
+                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                    let destName = "custom-ota-\(UUID().uuidString).p12"
+                    let dest = store.certsDir.appendingPathComponent(destName)
+                    try? FileManager.default.removeItem(at: dest)
+                    if (try? FileManager.default.copyItem(at: url, to: dest)) != nil {
+                        store.customBackloopP12FileName = destName
+                        alertMessage = L10n.t("Đã cập nhật chứng chỉ TLS OTA mới.", "Updated custom OTA TLS certificate.", lang: store.language)
+                    }
+                }
+            }
             .sheet(item: Binding(
                 get: { shareBackupURL.map { ShareFileWrapper(url: $0) } },
                 set: { if $0 == nil { shareBackupURL = nil } }
@@ -253,9 +309,82 @@ struct ToolsView: View {
             Text(L10n.t("Công cụ", "Tools & Settings", lang: store.language))
                 .font(.system(size: 32, weight: .bold))
                 .foregroundStyle(palette.primaryText)
-            Text("T-Sign v1.0.0 · Zsign + OpenSSL + Local TLS OTA")
+            Text("T-Sign v\(updater.currentVersion) · Zsign + OpenSSL + Self-OTA")
                 .font(.system(size: 13))
                 .foregroundStyle(palette.secondaryText)
+        }
+    }
+
+    private var otaUpdaterSection: some View {
+        TAppIOSGroupedSection(
+            title: L10n.t("Cập nhật T-Sign qua OTA", "Self-OTA Auto-Updater", lang: store.language),
+            palette: palette
+        ) {
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    TAppIOSIconTile(
+                        systemName: updater.availableUpdate != nil ? "arrow.down.circle.fill" : "checkmark.seal.fill",
+                        color: updater.availableUpdate != nil ? palette.accent : palette.success,
+                        size: 36,
+                        cornerRadius: 10
+                    )
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(updater.availableUpdate != nil
+                             ? L10n.t("Có bản mới: T-Sign \(updater.availableUpdate!.tagName)", "Update Ready: \(updater.availableUpdate!.tagName)", lang: store.language)
+                             : L10n.t("Phiên bản hiện tại: v\(updater.currentVersion)", "Current Version: v\(updater.currentVersion)", lang: store.language))
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(palette.primaryText)
+                        Text(updater.lastCheckError ?? (updater.lastCheckedDate.map {
+                            L10n.t("Kiểm tra lúc ", "Checked ", lang: store.language) + DateFormatter.localizedString(from: $0, dateStyle: .none, timeStyle: .short)
+                        } ?? L10n.t("Sẵn sàng kiểm tra từ GitHub Releases", "Checks GitHub Releases & OTA feed", lang: store.language)))
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.secondaryText)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+
+                    if updater.availableUpdate != nil {
+                        Button { updater.showUpdateSheet = true } label: {
+                            Text(L10n.t("Cập nhật", "Update", lang: store.language))
+                                .font(.system(size: 12.5, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(Capsule().fill(palette.accent))
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Button {
+                            Task { await updater.checkForUpdates(manual: true, store: store) }
+                        } label: {
+                            if updater.isChecking {
+                                ProgressView().tint(palette.accent)
+                            } else {
+                                Text(L10n.t("Kiểm tra", "Check", lang: store.language))
+                                    .font(.system(size: 12.5, weight: .bold))
+                                    .foregroundStyle(palette.accent)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(Capsule().fill(palette.editPillBg))
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+
+                Rectangle().fill(palette.divider).frame(height: 0.67).padding(.leading, 56)
+
+                Toggle(isOn: $store.autoCheckUpdates) {
+                    Text(L10n.t("Tự động thông báo khi có bản cập nhật mới", "Auto-notify on new releases", lang: store.language))
+                        .font(.system(size: 14.5))
+                        .foregroundStyle(palette.primaryText)
+                }
+                .tint(palette.accent)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+            }
         }
     }
 
@@ -277,6 +406,179 @@ struct ToolsView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
         .buttonStyle(.plain)
+    }
+}
+
+struct SigningDefaultsSheet: View {
+    @EnvironmentObject var store: WorkspaceStore
+    @Environment(\.tAppIOSPalette) var palette
+    @Environment(\.dismiss) var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                palette.canvas.ignoresSafeArea()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        TAppIOSGroupedSection(
+                            title: L10n.t("Cài đặt Ký mặc định", "Global Signing Defaults", lang: store.language),
+                            palette: palette
+                        ) {
+                            VStack(spacing: 0) {
+                                Toggle(L10n.t("Bảo vệ PPQ mặc định", "Enable PPQ Protection by default", lang: store.language), isOn: $store.signingDefaults.ppqProtection)
+                                    .tint(palette.accent)
+                                    .padding(14)
+                                divider
+                                Toggle(L10n.t("Bật chia sẻ tệp Files (UIFileSharing)", "Force File Sharing by default", lang: store.language), isOn: $store.signingDefaults.forceFileSharingDefault)
+                                    .tint(palette.accent)
+                                    .padding(14)
+                                divider
+                                Toggle(L10n.t("Tương thích Liquid Glass iOS 26", "Liquid Glass Compatibility Default", lang: store.language), isOn: $store.signingDefaults.liquidGlassCompatDefault)
+                                    .tint(palette.accent)
+                                    .padding(14)
+                                divider
+                                Toggle(L10n.t("Xoá embedded.mobileprovision mặc định", "Remove Provisioning after Sign", lang: store.language), isOn: $store.signingDefaults.removeProvisioningDefault)
+                                    .tint(palette.accent)
+                                    .padding(14)
+                            }
+                        }
+
+                        TAppIOSGroupedSection(
+                            title: L10n.t("Mức nén & Phương thức cài đặt", "Compression & Install Method", lang: store.language),
+                            palette: palette
+                        ) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Picker(L10n.t("Mức nén IPA", "Compression", lang: store.language), selection: $store.signingDefaults.defaultCompression) {
+                                    ForEach(ZipCompressionLevel.allCases, id: \.rawValue) { lvl in
+                                        Text(lvl.label(store.language)).tag(lvl)
+                                    }
+                                }
+                                .pickerStyle(.menu)
+
+                                Picker(L10n.t("Phương thức cài đặt", "Install Method", lang: store.language), selection: $store.signingDefaults.installMethod) {
+                                    ForEach(InstallMethod.allCases, id: \.rawValue) { m in
+                                        Text(m.label(store.language)).tag(m)
+                                    }
+                                }
+                                .pickerStyle(.menu)
+
+                                HStack {
+                                    Text(L10n.t("Cổng OTA tuỳ chỉnh (0 = tự động)", "Custom OTA Port (0 = Auto)", lang: store.language))
+                                        .font(.subheadline)
+                                    Spacer()
+                                    TextField("0", value: $store.signingDefaults.customOTAPort, format: .number)
+                                        .keyboardType(.numberPad)
+                                        .multilineTextAlignment(.trailing)
+                                        .frame(width: 80)
+                                        .padding(6)
+                                        .background(palette.cardSecondary)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+                            }
+                            .padding(14)
+                        }
+                    }
+                    .padding(16)
+                }
+            }
+            .navigationTitle(L10n.t("Mặc định Ký", "Signing Defaults", lang: store.language))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(L10n.t("Xong", "Done", lang: store.language)) { dismiss() }
+                }
+            }
+        }
+    }
+
+    private var divider: some View {
+        Rectangle().fill(palette.divider).frame(height: 0.67).padding(.leading, 14)
+    }
+}
+
+struct StorageManagerSheet: View {
+    @EnvironmentObject var store: WorkspaceStore
+    @Environment(\.tAppIOSPalette) var palette
+    @Environment(\.dismiss) var dismiss
+    @State private var buckets: [WorkspaceStore.StorageBucket] = []
+    @State private var confirmResetAll: Bool = false
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                palette.canvas.ignoresSafeArea()
+                ScrollView {
+                    VStack(spacing: 16) {
+                        TAppIOSGroupedSection(
+                            title: L10n.t("Phân bố dung lượng", "Storage Breakdown", lang: store.language),
+                            palette: palette
+                        ) {
+                            VStack(spacing: 0) {
+                                ForEach(Array(buckets.enumerated()), id: \.element.id) { idx, b in
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(b.name)
+                                                .font(.system(size: 14.5, weight: .semibold))
+                                                .foregroundStyle(palette.primaryText)
+                                            Text(ByteCountFormatter.string(fromByteCount: b.bytes, countStyle: .file))
+                                                .font(.caption.monospacedDigit())
+                                                .foregroundStyle(palette.secondaryText)
+                                        }
+                                        Spacer()
+                                        if b.bytes > 0 {
+                                            Button(L10n.t("Dọn", "Clear", lang: store.language)) {
+                                                _ = store.clearDirectory(b.url)
+                                                buckets = store.storageBreakdown()
+                                            }
+                                            .font(.caption.weight(.bold))
+                                            .foregroundStyle(palette.danger)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(palette.danger.opacity(0.14))
+                                            .clipShape(Capsule())
+                                        }
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 11)
+                                    if idx < buckets.count - 1 {
+                                        Rectangle().fill(palette.divider).frame(height: 0.67).padding(.leading, 14)
+                                    }
+                                }
+                            }
+                        }
+
+                        Button(role: .destructive) {
+                            confirmResetAll = true
+                        } label: {
+                            Text(L10n.t("Đặt lại toàn bộ dữ liệu T-Sign", "Reset All T-Sign Workspace Data", lang: store.language))
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 14)
+                                .background(palette.danger)
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(16)
+                }
+            }
+            .navigationTitle(L10n.t("Bộ nhớ & Đặt lại", "Storage & Reset", lang: store.language))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(L10n.t("Đóng", "Close", lang: store.language)) { dismiss() }
+                }
+            }
+            .onAppear { buckets = store.storageBreakdown() }
+            .alert(L10n.t("Xác nhận xoá sạch dữ liệu?", "Confirm Full Reset?", lang: store.language), isPresented: $confirmResetAll) {
+                Button(L10n.t("Xoá toàn bộ", "Reset All", lang: store.language), role: .destructive) {
+                    store.resetAllData()
+                    buckets = store.storageBreakdown()
+                }
+                Button(L10n.t("Huỷ", "Cancel", lang: store.language), role: .cancel) {}
+            }
+        }
     }
 }
 
@@ -456,151 +758,11 @@ struct TweakVaultView: View {
     }
 }
 
-struct FileManagerView: View {
-    @EnvironmentObject var store: WorkspaceStore
-    @Environment(\.tAppIOSPalette) var palette
-    @Environment(\.dismiss) var dismiss
-
-    @State private var currentDir: URL?
-    @State private var entries: [URL] = []
-    @State private var plistTarget: URL?
-    @State private var hashInfo: String?
-
-    private var activeDir: URL { currentDir ?? store.rootDir }
-
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                palette.canvas.ignoresSafeArea()
-                ScrollView {
-                    VStack(spacing: 0) {
-                        ForEach(Array(entries.enumerated()), id: \.element) { idx, url in
-                            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                            let size = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-
-                            Button {
-                                if isDir {
-                                    currentDir = url
-                                    reload()
-                                } else if url.pathExtension.lowercased() == "plist" {
-                                    plistTarget = url
-                                } else {
-                                    let sha = ArchiveAndDebTool.sha256Hex(of: url) ?? "—"
-                                    let md5 = ArchiveAndDebTool.md5Hex(of: url) ?? "—"
-                                    hashInfo = "\(url.lastPathComponent)\n\nSHA-256:\n\(sha)\n\nMD5:\n\(md5)"
-                                }
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: isDir ? "folder.fill" : "doc.fill")
-                                        .foregroundStyle(isDir ? Color(tAppHex: 0xF59E0B) : palette.accent)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(url.lastPathComponent)
-                                            .font(.system(size: 14.5, weight: .medium))
-                                            .foregroundStyle(palette.primaryText)
-                                        if !isDir {
-                                            Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
-                                                .font(.system(size: 11.5).monospacedDigit())
-                                                .foregroundStyle(palette.secondaryText)
-                                        }
-                                    }
-                                    Spacer()
-                                    if isDir { TAppIOSChevronCircle(palette: palette) }
-                                }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 11)
-                            }
-                            .buttonStyle(.plain)
-
-                            if idx < entries.count - 1 {
-                                Rectangle().fill(palette.divider).frame(height: 0.67).padding(.leading, 40)
-                            }
-                        }
-                    }
-                    .tAppBorderlessCard(palette: palette)
-                    .padding(16)
-                }
-            }
-            .navigationTitle(activeDir.lastPathComponent)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    if activeDir.standardizedFileURL != store.rootDir.standardizedFileURL {
-                        Button(L10n.t("Quay lại", "Back", lang: store.language)) {
-                            currentDir = activeDir.deletingLastPathComponent()
-                            reload()
-                        }
-                    } else {
-                        Button(L10n.t("Đóng", "Close", lang: store.language)) { dismiss() }
-                    }
-                }
-            }
-            .onAppear { reload() }
-            .sheet(item: Binding(
-                get: { plistTarget.map { ShareFileWrapper(url: $0) } },
-                set: { if $0 == nil { plistTarget = nil } }
-            )) { wrapper in
-                PlistViewerView(url: wrapper.url)
-            }
-            .alert(L10n.t("Mã kiểm tra tệp", "File Checksum", lang: store.language), isPresented: Binding(get: { hashInfo != nil }, set: { if !$0 { hashInfo = nil } })) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(hashInfo ?? "")
-            }
-        }
-    }
-
-    private func reload() {
-        let items = (try? FileManager.default.contentsOfDirectory(at: activeDir, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey])) ?? []
-        entries = items.sorted { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }
-    }
-}
-
-struct PlistViewerView: View {
-    @Environment(\.tAppIOSPalette) var palette
-    @Environment(\.dismiss) var dismiss
-    let url: URL
-    @State private var formattedText: String = ""
-
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                palette.canvas.ignoresSafeArea()
-                ScrollView {
-                    Text(formattedText)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(palette.primaryText)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(16)
-                        .tAppBorderlessCard(palette: palette)
-                        .padding(16)
-                }
-            }
-            .navigationTitle(url.lastPathComponent)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
-                }
-            }
-            .onAppear {
-                if let data = try? Data(contentsOf: url),
-                   let obj = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
-                   let xmlData = try? PropertyListSerialization.data(fromPropertyList: obj, format: .xml, options: 0),
-                   let str = String(data: xmlData, encoding: .utf8) {
-                    formattedText = str
-                } else {
-                    formattedText = (try? String(contentsOf: url)) ?? "Cannot decode plist."
-                }
-            }
-        }
-    }
-}
-
 struct ConsoleLogsView: View {
     @EnvironmentObject var store: WorkspaceStore
     @Environment(\.tAppIOSPalette) var palette
     @Environment(\.dismiss) var dismiss
+    @State private var shareLogURL: URL?
 
     var body: some View {
         NavigationStack {
@@ -638,8 +800,21 @@ struct ConsoleLogsView: View {
                     Button(L10n.t("Đóng", "Close", lang: store.language)) { dismiss() }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(L10n.t("Xoá", "Clear", lang: store.language)) { store.clearLogs() }
+                    HStack(spacing: 12) {
+                        if FileManager.default.fileExists(atPath: store.logFileURL.path) {
+                            Button { shareLogURL = store.logFileURL } label: {
+                                Image(systemName: "square.and.arrow.up")
+                            }
+                        }
+                        Button(L10n.t("Xoá", "Clear", lang: store.language)) { store.clearLogs() }
+                    }
                 }
+            }
+            .sheet(item: Binding(
+                get: { shareLogURL.map { ShareFileWrapper(url: $0) } },
+                set: { if $0 == nil { shareLogURL = nil } }
+            )) { wrapper in
+                ActivityShareSheet(items: [wrapper.url])
             }
         }
     }

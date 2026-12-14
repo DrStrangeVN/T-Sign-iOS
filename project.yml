@@ -46,8 +46,8 @@ targets:
         INFOPLIST_FILE: T-Sign/Resources/Info.plist
         PRODUCT_BUNDLE_IDENTIFIER: com.tsign.ios
         PRODUCT_NAME: T-Sign
-        MARKETING_VERSION: "1.0.0"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "2.0.0"
+        CURRENT_PROJECT_VERSION: "2"
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGN_IDENTITY: ""

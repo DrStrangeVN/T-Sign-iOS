@@ -2,24 +2,34 @@
 
 import Foundation
 import Security
+import ZIPFoundation
 
 public struct ParsedProvisionProfile: Sendable {
     public let name: String
     public let teamName: String
     public let teamID: String
     public let appIDName: String
+    public let profileType: String
     public let creationDate: Date?
     public let expirationDate: Date
     public let isWildcard: Bool
     public let provisionedDevices: [String]
     public let entitlementsText: String
+    public let entitlementsSummary: [String: String]
     public let developerCertificateHashes: [Data]
+}
+
+public struct DiscoveredCertPack: Sendable {
+    public let p12URL: URL
+    public let provisionURL: URL
+    public let discoveredPassword: String
 }
 
 public enum CertImportError: LocalizedError {
     case invalidProvisioningProfile
     case invalidP12PasswordOrFormat(OSStatus)
     case p12MissingIdentity
+    case missingFilesInZipPack
 
     public var errorDescription: String? {
         switch self {
@@ -29,6 +39,8 @@ public enum CertImportError: LocalizedError {
             return "Không thể mở file .p12 (sai mật khẩu hoặc định dạng không hỗ trợ, mã \(status))."
         case .p12MissingIdentity:
             return "File .p12 không chứa chứng chỉ ký hợp lệ."
+        case .missingFilesInZipPack:
+            return "Gói nén .zip/.ksign phải chứa cả tệp .p12 và .mobileprovision."
         }
     }
 }
@@ -59,6 +71,30 @@ public enum MobileProvisionParser {
         let isWildcard = appIdentifier.hasSuffix(".*") || appIDName.contains("*")
         let devCerts = (dict["DeveloperCertificates"] as? [Data]) ?? []
 
+        let profileType: String
+        if (dict["ProvisionsAllDevices"] as? Bool) == true {
+            profileType = "Enterprise"
+        } else if (entitlements["get-task-allow"] as? Bool) == true {
+            profileType = "Development"
+        } else if !devices.isEmpty {
+            profileType = "Ad-Hoc"
+        } else {
+            profileType = "Distribution"
+        }
+
+        var summary: [String: String] = [:]
+        for (k, v) in entitlements {
+            if let s = v as? String {
+                summary[k] = s
+            } else if let b = v as? Bool {
+                summary[k] = b ? "true" : "false"
+            } else if let arr = v as? [Any] {
+                summary[k] = arr.map { "\($0)" }.joined(separator: ", ")
+            } else {
+                summary[k] = "\(v)"
+            }
+        }
+
         var entitlementsText = ""
         if let entData = try? PropertyListSerialization.data(fromPropertyList: entitlements, format: .xml, options: 0),
            let entStr = String(data: entData, encoding: .utf8) {
@@ -70,11 +106,13 @@ public enum MobileProvisionParser {
             teamName: teamName,
             teamID: teamID,
             appIDName: appIDName,
+            profileType: profileType,
             creationDate: creationDate,
             expirationDate: expirationDate,
             isWildcard: isWildcard,
             provisionedDevices: devices,
             entitlementsText: entitlementsText,
+            entitlementsSummary: summary,
             developerCertificateHashes: devCerts
         )
     }
@@ -98,6 +136,78 @@ public enum MobileProvisionParser {
             }
         }
         return "Certificate"
+    }
+
+    /// Scans an extracted folder for `.p12`/`.pfx`, `.mobileprovision`, and password text file.
+    public static func discoverCertPackFiles(in folderURL: URL, fallbackPassword: String? = nil) throws -> DiscoveredCertPack {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(at: folderURL, includingPropertiesForKeys: nil) else {
+            throw CertImportError.missingFilesInZipPack
+        }
+
+        var p12URL: URL?
+        var provURL: URL?
+        var textFiles: [URL] = []
+
+        for case let url as URL in enumerator {
+            if url.lastPathComponent.hasPrefix("__MACOSX") || url.lastPathComponent.hasPrefix(".") {
+                continue
+            }
+            let ext = url.pathExtension.lowercased()
+            if (ext == "p12" || ext == "pfx") && p12URL == nil {
+                p12URL = url
+            } else if ext == "mobileprovision" && provURL == nil {
+                provURL = url
+            } else if ext == "txt" {
+                textFiles.append(url)
+            }
+        }
+
+        guard let foundP12 = p12URL, let foundProv = provURL else {
+            throw CertImportError.missingFilesInZipPack
+        }
+
+        var discoveredPassword = fallbackPassword ?? ""
+        let priorityNames = ["password.txt", "pass.txt", "pw.txt", "cert_password.txt", "mật khẩu.txt"]
+        let sortedTextFiles = textFiles.sorted { a, b in
+            let aIdx = priorityNames.firstIndex(of: a.lastPathComponent.lowercased()) ?? Int.max
+            let bIdx = priorityNames.firstIndex(of: b.lastPathComponent.lowercased()) ?? Int.max
+            return aIdx < bIdx
+        }
+
+        if let passFile = sortedTextFiles.first,
+           let rawText = try? String(contentsOf: passFile, encoding: .utf8) {
+            let cleaned = rawText
+                .components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first(where: { !$0.isEmpty })
+            if let cleaned {
+                discoveredPassword = cleaned
+            }
+        }
+
+        return DiscoveredCertPack(p12URL: foundP12, provisionURL: foundProv, discoveredPassword: discoveredPassword)
+    }
+
+    @MainActor
+    public static func importCertificatePack(
+        from archiveURL: URL,
+        fallbackPassword: String? = nil,
+        into store: WorkspaceStore
+    ) throws -> CertificateRecord {
+        let fm = FileManager.default
+        let staging = store.tempDir.appendingPathComponent("certpack-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: staging) }
+
+        try fm.unzipItem(at: archiveURL, to: staging)
+        let pack = try discoverCertPackFiles(in: staging, fallbackPassword: fallbackPassword)
+        return try importCertificate(
+            p12URL: pack.p12URL,
+            provisionURL: pack.provisionURL,
+            password: pack.discoveredPassword,
+            into: store
+        )
     }
 
     @MainActor
@@ -127,6 +237,7 @@ public enum MobileProvisionParser {
             teamName: profile.teamName,
             teamID: profile.teamID,
             appIDName: profile.appIDName,
+            profileType: profile.profileType,
             creationDate: profile.creationDate,
             expirationDate: profile.expirationDate,
             isWildcard: profile.isWildcard,
@@ -135,6 +246,7 @@ public enum MobileProvisionParser {
             provisionFileName: provName,
             password: password,
             entitlementsText: profile.entitlementsText,
+            entitlementsSummary: profile.entitlementsSummary,
             ocspStatus: profile.expirationDate < Date() ? .expired : .unknown
         )
 
@@ -143,7 +255,8 @@ public enum MobileProvisionParser {
             store.selectedCertificateID = record.id
         }
         store.saveCertificates()
-        store.appendLog("Certs", "Đã nhập chứng chỉ: \(displayName) (\(profile.teamID))", level: .success)
+        store.appendLog("Certs", "Đã nhập chứng chỉ: \(displayName) (\(profile.teamID) • \(profile.profileType))", level: .success)
+        AppUpdateManager.shared.scheduleCertExpiryNotification(for: record, lang: store.language)
         return record
     }
 }

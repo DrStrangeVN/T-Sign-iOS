@@ -71,6 +71,46 @@ struct AddSourceSheet: View {
                             .padding(14)
                         }
 
+                        TAppIOSGroupedSection(
+                            title: L10n.t("Nguồn đề xuất nhanh", "Recommended Quick Sources", lang: store.language),
+                            palette: palette
+                        ) {
+                            ForEach(Array(Self.quickDirectory.enumerated()), id: \.offset) { idx, entry in
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(entry.name)
+                                            .font(.system(size: 14.5, weight: .semibold))
+                                            .foregroundStyle(palette.primaryText)
+                                        Text(entry.category)
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(palette.secondaryText)
+                                    }
+                                    Spacer()
+                                    let added = store.sources.contains(where: { $0.url.lowercased() == entry.url.lowercased() })
+                                    Button {
+                                        Task {
+                                            _ = await sourceEngine.importSources(rawInput: entry.url, store: store)
+                                        }
+                                    } label: {
+                                        Text(added ? L10n.t("Đã có", "Added", lang: store.language) : L10n.t("Thêm", "Add", lang: store.language))
+                                            .font(.system(size: 12, weight: .bold))
+                                            .foregroundStyle(added ? palette.secondaryText : palette.accent)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .background(added ? palette.cardSecondary : palette.editPillBg)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(added)
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                if idx < Self.quickDirectory.count - 1 {
+                                    Rectangle().fill(palette.divider).frame(height: 0.67).padding(.leading, 14)
+                                }
+                            }
+                        }
+
                         if let feedback {
                             Text(feedback)
                                 .font(.system(size: 13))
@@ -116,6 +156,14 @@ struct AddSourceSheet: View {
             }
         }
     }
+
+    private static let quickDirectory: [(name: String, category: String, url: String)] = [
+        ("T-Sign Official", "Signers", "https://raw.githubusercontent.com/DrStrangeVN/T-Sign-iOS/main/app-repo.json"),
+        ("swaggyP36000 IPA Library", "Community", "https://raw.githubusercontent.com/swaggyP36000/TrollStore-IPAs/main/apps.json"),
+        ("Quantum Source++", "Community", "https://quarksources.github.io/dist/quantumsource++.min.json"),
+        ("OatmealDome (DolphiniOS)", "Emulators", "https://altstore.oatmealdome.me"),
+        ("YTLitePlus Official", "Utilities", "https://raw.githubusercontent.com/Balackburn/YTLitePlusAltstore/main/apps.json")
+    ]
 }
 
 struct SourceManagerSheet: View {
@@ -138,7 +186,7 @@ struct SourceManagerSheet: View {
                                 store.restoreDefaultSources()
                                 Task { await sourceEngine.refreshAll(store: store) }
                             } label: {
-                                Label(L10n.t("Khôi phục 12 nguồn chuẩn", "Restore Default Sources", lang: store.language), systemImage: "arrow.counterclockwise")
+                                Label(L10n.t("Khôi phục toàn bộ nguồn chuẩn", "Restore Default Sources", lang: store.language), systemImage: "arrow.counterclockwise")
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundStyle(palette.accent)
                                     .frame(maxWidth: .infinity)

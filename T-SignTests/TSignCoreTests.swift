@@ -125,4 +125,198 @@ final class TSignCoreTests: XCTestCase {
         XCTAssertEqual(items?.count, 1)
         XCTAssertNotNil(LocalOTAServer.loadBackloopIdentity())
     }
+
+    func testSemVerAndAppUpdateParsers() throws {
+        XCTAssertTrue(SemVer.isNewer(remote: "2.0.0", than: "1.0.0"))
+        XCTAssertTrue(SemVer.isNewer(remote: "v2.0.1", than: "2.0.0"))
+        XCTAssertFalse(SemVer.isNewer(remote: "2.0.0", than: "2.0.0"))
+        XCTAssertEqual(SemVer.compare("2.10.0", "2.2.0"), .orderedDescending)
+
+        let ghJSON = #"""
+        {
+          "tag_name": "v2.1.0",
+          "name": "T-Sign 2.1.0",
+          "body": "OTA auto-updater",
+          "published_at": "2026-12-14T10:00:00Z",
+          "assets": [
+            {
+              "name": "T-Sign-2.1.0.ipa",
+              "browser_download_url": "https://github.com/DrStrangeVN/T-Sign-iOS/releases/download/v2.1.0/T-Sign-2.1.0.ipa",
+              "size": 5242880
+            }
+          ]
+        }
+        """#
+        let ghRelease = try AppUpdateManager.parseGitHubReleaseJSON(Data(ghJSON.utf8))
+        XCTAssertEqual(ghRelease.version, "2.1.0")
+        XCTAssertEqual(ghRelease.downloadURL.absoluteString, "https://github.com/DrStrangeVN/T-Sign-iOS/releases/download/v2.1.0/T-Sign-2.1.0.ipa")
+        XCTAssertEqual(ghRelease.fileSize, 5242880)
+
+        let repoJSON = #"""
+        {
+          "name": "T-Sign Official",
+          "apps": [
+            {
+              "name": "T-Sign",
+              "bundleIdentifier": "com.tsign.ios",
+              "versions": [
+                {
+                  "version": "2.2.0",
+                  "downloadURL": "https://example.com/T-Sign-2.2.0.ipa",
+                  "size": 6000000,
+                  "localizedDescription": "Hotfix release"
+                }
+              ]
+            }
+          ]
+        }
+        """#
+        let fallbackRelease = try AppUpdateManager.parseRepoFallbackJSON(Data(repoJSON.utf8))
+        XCTAssertEqual(fallbackRelease?.version, "2.2.0")
+        XCTAssertEqual(fallbackRelease?.downloadURL.absoluteString, "https://example.com/T-Sign-2.2.0.ipa")
+    }
+
+    func testPatchAppBundleV2Options() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("tsign-v2patch-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let appDir = tmp.appendingPathComponent("V2Demo.app", isDirectory: true)
+        let plugInsDir = appDir.appendingPathComponent("PlugIns", isDirectory: true)
+        try FileManager.default.createDirectory(at: plugInsDir.appendingPathComponent("Widget.appex"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: plugInsDir.appendingPathComponent("Share.appex"), withIntermediateDirectories: true)
+
+        let origPlist: [String: Any] = [
+            "CFBundleDisplayName": "V2Demo",
+            "CFBundleIdentifier": "com.demo.v2",
+            "CFBundleShortVersionString": "1.0.0",
+            "CFBundleExecutable": "V2Demo",
+            "MinimumOSVersion": "16.0"
+        ]
+        let origData = try PropertyListSerialization.data(fromPropertyList: origPlist, format: .xml, options: 0)
+        try origData.write(to: appDir.appendingPathComponent("Info.plist"))
+
+        var opts = SigningOptions()
+        opts.ppqProtection = true
+        opts.ppqSuffix = "clone2"
+        opts.appearanceOverride = .dark
+        opts.liquidGlassCompat = true
+        opts.supportsDocumentBrowser = true
+        opts.allowArbitraryLoads = true
+        opts.removeMinimumOSVersion = true
+        opts.customURLSchemes = ["tsign-custom", "myschema"]
+        opts.removedPlugInNames = ["Widget.appex"]
+        opts.customPlistEntries = [
+            PlistCustomEntry(key: "CustomFlag", valueType: .bool, boolValue: true),
+            PlistCustomEntry(key: "CustomCount", valueType: .int, intValue: 42),
+            PlistCustomEntry(key: "CustomTag", valueType: .string, stringValue: "T-SignV2")
+        ]
+
+        let result = try ArchiveAndDebTool.patchAppBundle(at: appDir, options: opts)
+        XCTAssertEqual(result.finalBundleID, "com.demo.v2.ppq.clone2")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: plugInsDir.appendingPathComponent("Widget.appex").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: plugInsDir.appendingPathComponent("Share.appex").path))
+
+        let updatedData = try Data(contentsOf: appDir.appendingPathComponent("Info.plist"))
+        let updatedPlist = try XCTUnwrap(PropertyListSerialization.propertyList(from: updatedData, options: [], format: nil) as? [String: Any])
+        XCTAssertEqual(updatedPlist["UIUserInterfaceStyle"] as? String, "Dark")
+        XCTAssertEqual(updatedPlist["UIDesignRequiresCompatibility"] as? Bool, true)
+        XCTAssertEqual(updatedPlist["UISupportsDocumentBrowser"] as? Bool, true)
+        XCTAssertNil(updatedPlist["MinimumOSVersion"])
+        XCTAssertEqual((updatedPlist["NSAppTransportSecurity"] as? [String: Any])?["NSAllowsArbitraryLoads"] as? Bool, true)
+        XCTAssertEqual(updatedPlist["CustomFlag"] as? Bool, true)
+        XCTAssertEqual(updatedPlist["CustomCount"] as? Int, 42)
+        XCTAssertEqual(updatedPlist["CustomTag"] as? String, "T-SignV2")
+        let urlTypes = try XCTUnwrap(updatedPlist["CFBundleURLTypes"] as? [[String: Any]])
+        let allSchemes = urlTypes.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
+        XCTAssertTrue(allSchemes.contains("tsign-custom"))
+        XCTAssertTrue(allSchemes.contains("myschema"))
+    }
+
+    func testPlistXMLRoundTripAndHexDump() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("tsign-plist-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let plistURL = tmp.appendingPathComponent("sample.plist")
+        let initial: [String: Any] = ["AppName": "TSign", "Build": 2, "Enabled": true]
+        let binData = try PropertyListSerialization.data(fromPropertyList: initial, format: .binary, options: 0)
+        try binData.write(to: plistURL)
+
+        let readBack = try ArchiveAndDebTool.readPlistAsXML(at: plistURL)
+        XCTAssertTrue(readBack.wasBinary)
+        XCTAssertTrue(readBack.xml.contains("<string>TSign</string>"))
+
+        let editedXML = readBack.xml.replacingOccurrences(of: "<string>TSign</string>", with: "<string>TSign200</string>")
+        try ArchiveAndDebTool.writeXMLToPlist(editedXML, at: plistURL, preserveBinary: true)
+
+        let reloadedData = try Data(contentsOf: plistURL)
+        var detectedFormat: PropertyListSerialization.PropertyListFormat = .xml
+        let reloaded = try XCTUnwrap(PropertyListSerialization.propertyList(from: reloadedData, options: [], format: &detectedFormat) as? [String: Any])
+        XCTAssertEqual(detectedFormat, .binary)
+        XCTAssertEqual(reloaded["AppName"] as? String, "TSign200")
+
+        let sampleBytes = Data([0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x00, 0xFF, 0x0A])
+        let hex = ArchiveAndDebTool.formatHexDump(data: sampleBytes)
+        XCTAssertTrue(hex.contains("00000000"))
+        XCTAssertTrue(hex.contains("48 65 6c 6c") || hex.contains("48 65 6C 6C"))
+        XCTAssertTrue(hex.contains("Hello"))
+    }
+
+    func testSourceEngineMatchAppUpdates() throws {
+        let localItem = LocalIPAItem(
+            displayName: "Delta",
+            bundleIdentifier: "com.rileytestut.Delta",
+            version: "1.5.0",
+            minOSVersion: "14.0",
+            fileSize: 12_000_000,
+            ipaFileName: "Delta.ipa"
+        )
+        let storeApp = StoreApp(
+            name: "Delta",
+            bundleIdentifier: "com.rileytestut.Delta",
+            developerName: "Riley Testut",
+            subtitle: "Emulator",
+            localizedDescription: "Multi-system emulator",
+            iconURL: nil,
+            tintColor: nil,
+            category: "Games",
+            screenshotURLs: [],
+            versions: [
+                StoreAppVersion(
+                    version: "1.6.1",
+                    date: nil,
+                    localizedDescription: nil,
+                    downloadURL: "https://example.com/Delta-1.6.1.ipa",
+                    size: 14_000_000,
+                    minOSVersion: "14.0",
+                    sha256: nil
+                )
+            ],
+            sourceName: "AltStore",
+            sourceURL: "https://apps.altstore.io"
+        )
+
+        let updates = SourceEngine.matchAppUpdates(localIPAs: [localItem], catalog: [storeApp])
+        XCTAssertEqual(updates.count, 1)
+        XCTAssertEqual(updates.first?.localIPA.id, localItem.id)
+        XCTAssertEqual(updates.first?.latestVersion, "1.6.1")
+    }
+
+    func testDiscoverCertPackFiles() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("tsign-certpack-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let sub = tmp.appendingPathComponent("AppleCertPack", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        try Data([0x30, 0x82]).write(to: sub.appendingPathComponent("dev.p12"))
+        try Data("CMS".utf8).write(to: sub.appendingPathComponent("dev.mobileprovision"))
+        try "secret-pass-123\n".write(to: sub.appendingPathComponent("password.txt"), atomically: true, encoding: .utf8)
+
+        let discovered = try MobileProvisionParser.discoverCertPackFiles(in: tmp)
+        XCTAssertEqual(discovered.p12URL.lastPathComponent, "dev.p12")
+        XCTAssertEqual(discovered.provisionURL.lastPathComponent, "dev.mobileprovision")
+        XCTAssertEqual(discovered.discoveredPassword, "secret-pass-123")
+    }
 }

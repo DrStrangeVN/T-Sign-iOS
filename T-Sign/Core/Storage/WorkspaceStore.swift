@@ -16,6 +16,10 @@ public final class WorkspaceStore: ObservableObject {
     @Published public var tweaks: [TweakItem] = []
     @Published public var presets: [SigningPreset] = []
     @Published public var logs: [ConsoleLogEntry] = []
+    @Published public var favoriteAppIDs: Set<String> = []
+    @Published public var signingDefaults: SigningDefaults = SigningDefaults() {
+        didSet { writeJSON(signingDefaults, to: "signing_defaults.json") }
+    }
 
     // Settings
     @Published public var themeStyle: TAppIOSThemeStyle = .system {
@@ -33,8 +37,20 @@ public final class WorkspaceStore: ObservableObject {
     @Published public var autoInstallAfterSign: Bool = true {
         didSet { UserDefaults.standard.set(autoInstallAfterSign, forKey: "tsign.autoInstall") }
     }
+    @Published public var autoCheckUpdates: Bool = true {
+        didSet { UserDefaults.standard.set(autoCheckUpdates, forKey: "tsign.autoCheckUpdates") }
+    }
+    @Published public var skippedUpdateVersion: String = "" {
+        didSet { UserDefaults.standard.set(skippedUpdateVersion, forKey: "tsign.skippedUpdateVersion") }
+    }
     @Published public var activeIconName: String? = nil {
         didSet { UserDefaults.standard.set(activeIconName, forKey: "tsign.activeIcon") }
+    }
+    @Published public var customBackloopP12FileName: String? = nil {
+        didSet { UserDefaults.standard.set(customBackloopP12FileName, forKey: "tsign.customBackloopP12") }
+    }
+    @Published public var customBackloopDomain: String? = nil {
+        didSet { UserDefaults.standard.set(customBackloopDomain, forKey: "tsign.customBackloopDomain") }
     }
 
     // MARK: - Directories
@@ -46,7 +62,9 @@ public final class WorkspaceStore: ObservableObject {
     public let downloadsDir: URL
     public let iconsDir: URL
     public let backupsDir: URL
+    public let extractedDir: URL
     public let tempDir: URL
+    public let logsDir: URL
     private let stateDir: URL
 
     private let fm = FileManager.default
@@ -72,7 +90,9 @@ public final class WorkspaceStore: ObservableObject {
         self.downloadsDir = rootDir.appendingPathComponent("Downloads", isDirectory: true)
         self.iconsDir = rootDir.appendingPathComponent("Icons", isDirectory: true)
         self.backupsDir = rootDir.appendingPathComponent("Backups", isDirectory: true)
+        self.extractedDir = rootDir.appendingPathComponent("Extracted", isDirectory: true)
         self.tempDir = rootDir.appendingPathComponent("Temp", isDirectory: true)
+        self.logsDir = rootDir.appendingPathComponent("Logs", isDirectory: true)
         self.stateDir = rootDir.appendingPathComponent(".state", isDirectory: true)
 
         createDirectories()
@@ -81,7 +101,7 @@ public final class WorkspaceStore: ObservableObject {
     }
 
     private func createDirectories() {
-        for dir in [rootDir, ipasDir, signedDir, certsDir, tweaksDir, downloadsDir, iconsDir, backupsDir, tempDir, stateDir] {
+        for dir in [rootDir, ipasDir, signedDir, certsDir, tweaksDir, downloadsDir, iconsDir, backupsDir, extractedDir, tempDir, logsDir, stateDir] {
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
     }
@@ -102,7 +122,13 @@ public final class WorkspaceStore: ObservableObject {
         if UserDefaults.standard.object(forKey: "tsign.autoInstall") != nil {
             autoInstallAfterSign = UserDefaults.standard.bool(forKey: "tsign.autoInstall")
         }
+        if UserDefaults.standard.object(forKey: "tsign.autoCheckUpdates") != nil {
+            autoCheckUpdates = UserDefaults.standard.bool(forKey: "tsign.autoCheckUpdates")
+        }
+        skippedUpdateVersion = UserDefaults.standard.string(forKey: "tsign.skippedUpdateVersion") ?? ""
         activeIconName = UserDefaults.standard.string(forKey: "tsign.activeIcon")
+        customBackloopP12FileName = UserDefaults.standard.string(forKey: "tsign.customBackloopP12")
+        customBackloopDomain = UserDefaults.standard.string(forKey: "tsign.customBackloopDomain")
     }
 
     private func loadPersistedState() {
@@ -110,12 +136,20 @@ public final class WorkspaceStore: ObservableObject {
         if sources.isEmpty {
             sources = loadBundledDefaultSources()
             saveSources()
+        } else {
+            mergeMissingBundledSources()
         }
         localIPAs = readJSON("ipas.json") ?? []
         certificates = readJSON("certs.json") ?? []
         tweaks = readJSON("tweaks.json") ?? []
         presets = readJSON("presets.json") ?? []
         logs = readJSON("logs.json") ?? []
+        if let favs: [String] = readJSON("favorites.json") {
+            favoriteAppIDs = Set(favs)
+        }
+        if let defaults: SigningDefaults = readJSON("signing_defaults.json") {
+            signingDefaults = defaults
+        }
 
         if let savedCertID = UserDefaults.standard.string(forKey: "tsign.selectedCertID"),
            let uuid = UUID(uuidString: savedCertID),
@@ -153,6 +187,18 @@ public final class WorkspaceStore: ObservableObject {
         }
     }
 
+    /// Ensures newly added official repos (like T-Sign Official) are added on upgrade without losing user customizations.
+    private func mergeMissingBundledSources() {
+        let bundled = loadBundledDefaultSources()
+        let existing = Set(sources.map { $0.url.lowercased() })
+        var added = false
+        for src in bundled where !existing.contains(src.url.lowercased()) {
+            sources.insert(src, at: 0)
+            added = true
+        }
+        if added { saveSources() }
+    }
+
     // MARK: - Persistence Helpers
     private func readJSON<T: Decodable>(_ fileName: String) -> T? {
         let url = stateDir.appendingPathComponent(fileName)
@@ -177,6 +223,22 @@ public final class WorkspaceStore: ObservableObject {
     public func saveTweaks() { writeJSON(tweaks, to: "tweaks.json") }
     public func savePresets() { writeJSON(presets, to: "presets.json") }
 
+    // MARK: - Favorites
+    public func isFavorite(_ bundleID: String) -> Bool {
+        favoriteAppIDs.contains(bundleID.lowercased())
+    }
+
+    public func toggleFavorite(_ bundleID: String) {
+        let key = bundleID.lowercased()
+        if favoriteAppIDs.contains(key) {
+            favoriteAppIDs.remove(key)
+        } else {
+            favoriteAppIDs.insert(key)
+        }
+        writeJSON(Array(favoriteAppIDs).sorted(), to: "favorites.json")
+    }
+
+    // MARK: - Logging & Diagnostics
     public func appendLog(_ category: String, _ message: String, level: ConsoleLogEntry.Level = .info) {
         let entry = ConsoleLogEntry(category: category, message: message, level: level)
         logs.insert(entry, at: 0)
@@ -184,11 +246,37 @@ public final class WorkspaceStore: ObservableObject {
             logs = Array(logs.prefix(400))
         }
         writeJSON(logs, to: "logs.json")
+        appendRotatingLogLine(entry)
+    }
+
+    private func appendRotatingLogLine(_ entry: ConsoleLogEntry) {
+        let logFile = logsDir.appendingPathComponent("tsign.log")
+        let df = ISO8601DateFormatter()
+        let line = "[\(df.string(from: entry.timestamp))] [\(entry.level.rawValue.uppercased())] [\(entry.category)] \(entry.message)\n"
+        guard let data = line.data(using: .utf8) else { return }
+        if fm.fileExists(atPath: logFile.path) {
+            if let attrs = try? fm.attributesOfItem(atPath: logFile.path),
+               let size = attrs[.size] as? Int64, size > 2_000_000 {
+                try? fm.removeItem(at: logFile)
+            }
+            if let handle = try? FileHandle(forWritingTo: logFile) {
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: data)
+                try? handle.close()
+                return
+            }
+        }
+        try? data.write(to: logFile, options: .atomic)
+    }
+
+    public var logFileURL: URL {
+        logsDir.appendingPathComponent("tsign.log")
     }
 
     public func clearLogs() {
         logs.removeAll()
         writeJSON(logs, to: "logs.json")
+        try? fm.removeItem(at: logFileURL)
     }
 
     public var activeCertificate: CertificateRecord? {
@@ -215,6 +303,12 @@ public final class WorkspaceStore: ObservableObject {
 
     public func tweakURL(for tweak: TweakItem) -> URL {
         tweaksDir.appendingPathComponent(tweak.fileName)
+    }
+
+    public var customBackloopP12URL: URL? {
+        guard let name = customBackloopP12FileName else { return nil }
+        let url = certsDir.appendingPathComponent(name)
+        return fm.fileExists(atPath: url.path) ? url : nil
     }
 
     // MARK: - Deletions & Maintenance
@@ -253,22 +347,77 @@ public final class WorkspaceStore: ObservableObject {
         saveSources()
     }
 
-    public func clearTempAndDownloadsCache() -> Int64 {
+    public func clearDirectory(_ dir: URL) -> Int64 {
         var reclaimed: Int64 = 0
-        for dir in [tempDir, downloadsDir] {
-            if let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey]) {
-                for url in items {
-                    let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                    reclaimed += Int64(size)
-                    try? fm.removeItem(at: url)
-                }
+        if let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey]) {
+            for url in items {
+                reclaimed += directoryOrFileSize(url)
+                try? fm.removeItem(at: url)
             }
         }
         return reclaimed
     }
 
-    public func totalWorkspaceSize() -> Int64 {
-        guard let enumerator = fm.enumerator(at: rootDir, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
+    public func clearTempAndDownloadsCache() -> Int64 {
+        clearDirectory(tempDir) + clearDirectory(downloadsDir)
+    }
+
+    public func resetSigningDefaults() {
+        signingDefaults = SigningDefaults()
+    }
+
+    public func resetAllData() {
+        for dir in [ipasDir, signedDir, certsDir, tweaksDir, downloadsDir, iconsDir, backupsDir, extractedDir, tempDir, logsDir] {
+            _ = clearDirectory(dir)
+        }
+        localIPAs.removeAll()
+        certificates.removeAll()
+        selectedCertificateID = nil
+        tweaks.removeAll()
+        presets.removeAll()
+        logs.removeAll()
+        favoriteAppIDs.removeAll()
+        sources = loadBundledDefaultSources()
+        signingDefaults = SigningDefaults()
+        skippedUpdateVersion = ""
+        customBackloopP12FileName = nil
+        customBackloopDomain = nil
+        saveSources()
+        saveIPAs()
+        saveCertificates()
+        saveTweaks()
+        savePresets()
+        writeJSON([String](), to: "favorites.json")
+        writeJSON(logs, to: "logs.json")
+    }
+
+    public struct StorageBucket: Identifiable {
+        public var id: String { name }
+        public let name: String
+        public let url: URL
+        public let bytes: Int64
+    }
+
+    public func storageBreakdown() -> [StorageBucket] {
+        let pairs: [(String, URL)] = [
+            ("IPA Library", ipasDir),
+            ("Signed IPAs", signedDir),
+            ("Tweak Vault", tweaksDir),
+            ("Certificates", certsDir),
+            ("Downloads & Cache", downloadsDir),
+            ("Extracted Files", extractedDir),
+            ("Backups & Logs", backupsDir)
+        ]
+        return pairs.map { StorageBucket(name: $0.0, url: $0.1, bytes: directoryOrFileSize($0.1)) }
+    }
+
+    public func directoryOrFileSize(_ url: URL) -> Int64 {
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return 0 }
+        if !isDir.boolValue {
+            return Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+        guard let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
         var total: Int64 = 0
         for case let fileURL as URL in enumerator {
             if let size = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize {
@@ -276,6 +425,10 @@ public final class WorkspaceStore: ObservableObject {
             }
         }
         return total
+    }
+
+    public func totalWorkspaceSize() -> Int64 {
+        directoryOrFileSize(rootDir)
     }
 
     public func exportWorkspaceBackup() throws -> URL {

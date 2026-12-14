@@ -11,6 +11,7 @@ struct TSignApp: App {
     @StateObject private var signer = TSignEngine.shared
     @StateObject private var otaServer = LocalOTAServer.shared
     @StateObject private var wifiServer = WiFiUploaderServer.shared
+    @StateObject private var updater = AppUpdateManager.shared
 
     var body: some Scene {
         WindowGroup {
@@ -21,6 +22,7 @@ struct TSignApp: App {
                 .environmentObject(signer)
                 .environmentObject(otaServer)
                 .environmentObject(wifiServer)
+                .environmentObject(updater)
         }
     }
 }
@@ -29,6 +31,7 @@ private struct TSignRootView: View {
     @EnvironmentObject var store: WorkspaceStore
     @EnvironmentObject var sourceEngine: SourceEngine
     @EnvironmentObject var otaServer: LocalOTAServer
+    @EnvironmentObject var updater: AppUpdateManager
 
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -63,8 +66,16 @@ private struct TSignRootView: View {
                 authenticate()
             }
         }
+        .task {
+            await updater.checkForUpdates(manual: false, store: store)
+        }
         .onOpenURL { url in
             handleIncomingURL(url)
+        }
+        .sheet(isPresented: $updater.showUpdateSheet) {
+            AppUpdateSheet()
+                .environmentObject(store)
+                .environment(\.tAppIOSPalette, palette)
         }
         .sheet(item: $pendingOTAItem) { item in
             OTAInstallSheet(item: item)
@@ -117,6 +128,14 @@ private struct TSignRootView: View {
                 store.saveTweaks()
                 selectedTab = 3
                 alertMessage = L10n.t("Đã thêm tweak \(name).", "Added tweak \(name).", lang: store.language)
+            } else if ext == "zip" || ext == "ksign" || ext == "esigncert" {
+                do {
+                    let cert = try MobileProvisionParser.importCertificatePack(from: url, into: store)
+                    selectedTab = 2
+                    alertMessage = L10n.t("Đã nhập gói chứng chỉ \(cert.name).", "Imported cert pack \(cert.name).", lang: store.language)
+                } catch {
+                    alertMessage = error.localizedDescription
+                }
             }
             return
         }

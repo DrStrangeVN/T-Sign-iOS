@@ -159,6 +159,48 @@ public final class SourceEngine: ObservableObject {
         store.appendLog("Sources", "Đã đồng bộ \(enabledSources.count) nguồn — \(apps.count) ứng dụng", level: .success)
     }
 
+    /// Matches locally imported/signed IPAs against live repository apps where a newer version is available.
+    public func availableAppUpdates(for localIPAs: [LocalIPAItem]) -> [InstalledAppUpdate] {
+        Self.matchAppUpdates(localIPAs: localIPAs, catalog: apps)
+    }
+
+    nonisolated public static func matchAppUpdates(localIPAs: [LocalIPAItem], catalog: [StoreApp]) -> [InstalledAppUpdate] {
+        var bestByBundleID: [String: StoreApp] = [:]
+        for app in catalog {
+            let key = app.bundleIdentifier.lowercased()
+            if let existing = bestByBundleID[key] {
+                let vNew = app.latestVersion?.version ?? "0"
+                let vOld = existing.latestVersion?.version ?? "0"
+                if SemVer.isNewer(remote: vNew, than: vOld) {
+                    bestByBundleID[key] = app
+                }
+            } else {
+                bestByBundleID[key] = app
+            }
+        }
+
+        var updates: [InstalledAppUpdate] = []
+        var seenBundleIDs = Set<String>()
+        for local in localIPAs {
+            let key = local.bundleIdentifier.lowercased()
+            guard !seenBundleIDs.contains(key),
+                  let remote = bestByBundleID[key],
+                  let latestVer = remote.latestVersion?.version,
+                  let dlURL = remote.primaryDownloadURL,
+                  SemVer.isNewer(remote: latestVer, than: local.version) else {
+                continue
+            }
+            seenBundleIDs.insert(key)
+            updates.append(InstalledAppUpdate(
+                localIPA: local,
+                remoteApp: remote,
+                latestVersion: latestVer,
+                downloadURL: dlURL
+            ))
+        }
+        return updates
+    }
+
     public func importSources(rawInput: String, store: WorkspaceStore = .shared) async -> (added: Int, error: String?) {
         let parsed = SourceImportParser.parse(rawInput)
         if let inlineData = parsed.inlineRepoJSON {

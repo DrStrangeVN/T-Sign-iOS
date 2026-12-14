@@ -1,0 +1,48 @@
+{
+  "name": "T-Sign Official Repository",
+  "identifier": "com.tsign.ios.repo",
+  "subtitle": "Native iOS IPA Signer & Repository Manager",
+  "description": "Official repository for T-Sign releases and self-OTA updates.",
+  "website": "https://github.com/DrStrangeVN/T-Sign-iOS",
+  "tintColor": "#06B6D4",
+  "apps": [
+    {
+      "name": "T-Sign",
+      "bundleIdentifier": "com.tsign.ios",
+      "developerName": "T-Sign Team",
+      "subtitle": "Pro On-Device IPA Signer, Repo Hub & OTA Installer",
+      "localizedDescription": "T-Sign v2.0.0 combines native Zsign Mach-O signing, multi-source IPA browser, Web IPA Sniffer, File Manager Pro (Plist/Hex/Unzip), PPQ & Custom Info.plist Studio, .zip/.ksign Cert Pack auto-import, and 1-tap Self-OTA updates.",
+      "iconURL": "https://raw.githubusercontent.com/DrStrangeVN/T-Sign-iOS/main/T-Sign/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+      "tintColor": "#06B6D4",
+      "category": "utilities",
+      "versions": [
+        {
+          "version": "2.0.0",
+          "date": "2026-12-14",
+          "localizedDescription": "Self-OTA Auto-Updater, Web IPA Sniffer, File Manager Pro (Plist/Hex/Unzip), App Update Matcher, News Carousel, Interactive Info.plist & Entitlements Studio, PPQ Protection, .zip Cert Pack Importer, and 17+ live sources.",
+          "downloadURL": "https://github.com/DrStrangeVN/T-Sign-iOS/releases/download/v2.0.0/T-Sign-2.0.0.ipa",
+          "size": 4849166,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "1.0.0",
+          "date": "2026-12-13",
+          "localizedDescription": "Initial T-Sign release with Native Zsign Engine, Multi-Source Fetcher, Local HTTPS Backloop OTA, Wi-Fi Uploader & Liquid Glass UI.",
+          "downloadURL": "https://github.com/DrStrangeVN/T-Sign-iOS/releases/download/v1.0.0/T-Sign-1.0.0.ipa",
+          "size": 3894517,
+          "minOSVersion": "17.0"
+        }
+      ]
+    }
+  ],
+  "news": [
+    {
+      "identifier": "tsign-v2-release",
+      "title": "T-Sign v2.0.0 — Self-OTA & Pro Suite",
+      "caption": "Cập nhật tự động qua OTA ngay trong app, Web IPA Sniffer, Trình quản lý tệp Plist/Hex & Studio Ký nâng cao.",
+      "date": "2026-12-14",
+      "url": "https://github.com/DrStrangeVN/T-Sign-iOS/releases/tag/v2.0.0",
+      "appID": "com.tsign.ios"
+    }
+  ]
+}

@@ -76,6 +76,11 @@ public final class TSignEngine: ObservableObject {
             _ = Zsign.removeDylibs(appExecutable: execURL.path, using: options.dylibsToRemove)
         }
 
+        // Apply custom dylib path replacements
+        for (oldPath, newPath) in options.dylibPathReplacements where !newPath.isEmpty && oldPath != newPath {
+            _ = Zsign.changeDylibPath(appExecutable: execURL.path, for: oldPath, with: newPath)
+        }
+
         // Rewrite CydiaSubstrate paths if requested
         if options.rewriteSubstratePaths {
             let existingDylibs = Zsign.listDylibs(appExecutable: execURL.path)
@@ -151,6 +156,15 @@ public final class TSignEngine: ObservableObject {
             }
         }
 
+        // Custom Entitlements XML override
+        var entPath = ""
+        if let customEnt = options.customEntitlementsXML?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !customEnt.isEmpty {
+            let entFile = workDir.appendingPathComponent("custom.entitlements")
+            try customEnt.write(to: entFile, atomically: true, encoding: .utf8)
+            entPath = entFile.path
+        }
+
         progress = 0.62
         statusText = options.adHocSign ? "Đang ký Ad-Hoc với Zsign..." : "Đang ký bằng chứng chỉ \(certificate?.name ?? "")..."
 
@@ -169,7 +183,7 @@ public final class TSignEngine: ObservableObject {
                 provisionPath: provPath,
                 p12Path: p12Path,
                 p12Password: p12Pass,
-                entitlementsPath: "",
+                entitlementsPath: entPath,
                 customIdentifier: bundleIDOverride,
                 customName: nameOverride,
                 customVersion: versionOverride,
@@ -187,8 +201,9 @@ public final class TSignEngine: ObservableObject {
         statusText = "Đang đóng gói IPA đã ký..."
         let outIPA = workDir.appendingPathComponent("output.ipa")
         let payloadDir = workDir.appendingPathComponent("Payload")
+        let level = options.compressionLevel
         try await Task.detached(priority: .userInitiated) {
-            try fm.zipItem(at: payloadDir, to: outIPA, shouldKeepParent: true, compressionMethod: .deflate)
+            try ArchiveAndDebTool.compressDirectory(payloadDir, to: outIPA, level: level, shouldKeepParent: true)
         }.value
 
         let signedRecord = try ArchiveAndDebTool.importIPA(
@@ -221,7 +236,6 @@ public final class TSignEngine: ObservableObject {
             if let expDate {
                 store.certificates[idx].expirationDate = expDate
             }
-            // Zsign checkCert convention: 0 = valid, 1 = revoked, other = error
             switch status {
             case 0:
                 store.certificates[idx].ocspStatus = (store.certificates[idx].expirationDate < Date()) ? .expired : .valid

@@ -2,6 +2,41 @@
 
 import Foundation
 
+// MARK: - SemVer Utility
+
+public enum SemVer {
+    public static func clean(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("v") || s.hasPrefix("V") {
+            s.removeFirst()
+        }
+        return s
+    }
+
+    public static func compare(_ lhs: String, _ rhs: String) -> ComparisonResult {
+        let aClean = clean(lhs).split(separator: "-", maxSplits: 1, omittingEmptySubsequences: true)
+        let bClean = clean(rhs).split(separator: "-", maxSplits: 1, omittingEmptySubsequences: true)
+        let aParts = (aClean.first ?? "").split(separator: ".").map { Int($0) ?? 0 }
+        let bParts = (bClean.first ?? "").split(separator: ".").map { Int($0) ?? 0 }
+        let count = max(aParts.count, bParts.count)
+        for i in 0..<count {
+            let av = i < aParts.count ? aParts[i] : 0
+            let bv = i < bParts.count ? bParts[i] : 0
+            if av < bv { return .orderedAscending }
+            if av > bv { return .orderedDescending }
+        }
+        let aPre = aClean.count > 1 ? String(aClean[1]) : ""
+        let bPre = bClean.count > 1 ? String(bClean[1]) : ""
+        if aPre.isEmpty && !bPre.isEmpty { return .orderedDescending }
+        if !aPre.isEmpty && bPre.isEmpty { return .orderedAscending }
+        return aPre.compare(bPre)
+    }
+
+    public static func isNewer(remote: String, than local: String) -> Bool {
+        compare(remote, local) == .orderedDescending
+    }
+}
+
 // MARK: - Sources & AltStore / Feather / ESign JSON Models
 
 public struct RepoSource: Identifiable, Codable, Hashable, Sendable {
@@ -75,6 +110,13 @@ public struct StoreApp: Identifiable, Codable, Hashable, Sendable {
         latestVersion?.downloadURL
     }
 
+    public var shortVersionLabel: String {
+        guard let raw = latestVersion?.version, !raw.isEmpty else { return "—" }
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.count <= 14 { return cleaned }
+        return String(cleaned.prefix(12)) + "…"
+    }
+
     public var formattedSize: String {
         guard let bytes = latestVersion?.size, bytes > 0 else { return "—" }
         return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
@@ -82,7 +124,7 @@ public struct StoreApp: Identifiable, Codable, Hashable, Sendable {
 }
 
 public struct StoreNewsItem: Identifiable, Codable, Hashable, Sendable {
-    public var id: String { identifier }
+    public var id: String { "\(sourceName)::\(identifier)" }
     public let identifier: String
     public let title: String
     public let caption: String?
@@ -91,6 +133,33 @@ public struct StoreNewsItem: Identifiable, Codable, Hashable, Sendable {
     public let url: String?
     public let appID: String?
     public let sourceName: String
+}
+
+public struct InstalledAppUpdate: Identifiable, Sendable {
+    public var id: String { "\(localIPA.id.uuidString)->\(remoteApp.id)" }
+    public let localIPA: LocalIPAItem
+    public let remoteApp: StoreApp
+    public let latestVersion: String
+    public let downloadURL: String
+}
+
+// MARK: - Self-OTA Auto-Updater Models
+
+public struct AppReleaseUpdate: Identifiable, Codable, Equatable, Sendable {
+    public var id: String { tagName }
+    public let version: String
+    public let tagName: String
+    public let title: String
+    public let releaseNotes: String
+    public let downloadURL: URL
+    public let publishedAt: String?
+    public let fileSize: Int64?
+    public let htmlURL: URL?
+
+    public var formattedSize: String {
+        guard let fileSize, fileSize > 0 else { return "—" }
+        return ByteCountFormatter.string(fromByteCount: fileSize, countStyle: .file)
+    }
 }
 
 // MARK: - Local IPA Library & Certificates
@@ -186,6 +255,7 @@ public struct CertificateRecord: Identifiable, Codable, Hashable, Sendable {
     public var teamName: String
     public var teamID: String
     public var appIDName: String
+    public var profileType: String
     public var creationDate: Date?
     public var expirationDate: Date
     public var isWildcard: Bool
@@ -194,6 +264,7 @@ public struct CertificateRecord: Identifiable, Codable, Hashable, Sendable {
     public var provisionFileName: String
     public var password: String
     public var entitlementsText: String
+    public var entitlementsSummary: [String: String]
     public var ocspStatus: OCSPStatus
     public var lastCheckedAt: Date?
     public var lastCheckMessage: String?
@@ -204,6 +275,7 @@ public struct CertificateRecord: Identifiable, Codable, Hashable, Sendable {
         teamName: String,
         teamID: String,
         appIDName: String,
+        profileType: String = "Distribution",
         creationDate: Date? = nil,
         expirationDate: Date,
         isWildcard: Bool,
@@ -212,6 +284,7 @@ public struct CertificateRecord: Identifiable, Codable, Hashable, Sendable {
         provisionFileName: String,
         password: String,
         entitlementsText: String = "",
+        entitlementsSummary: [String: String] = [:],
         ocspStatus: OCSPStatus = .unknown,
         lastCheckedAt: Date? = nil,
         lastCheckMessage: String? = nil
@@ -221,6 +294,7 @@ public struct CertificateRecord: Identifiable, Codable, Hashable, Sendable {
         self.teamName = teamName
         self.teamID = teamID
         self.appIDName = appIDName
+        self.profileType = profileType
         self.creationDate = creationDate
         self.expirationDate = expirationDate
         self.isWildcard = isWildcard
@@ -229,6 +303,7 @@ public struct CertificateRecord: Identifiable, Codable, Hashable, Sendable {
         self.provisionFileName = provisionFileName
         self.password = password
         self.entitlementsText = entitlementsText
+        self.entitlementsSummary = entitlementsSummary
         self.ocspStatus = ocspStatus
         self.lastCheckedAt = lastCheckedAt
         self.lastCheckMessage = lastCheckMessage
@@ -241,6 +316,110 @@ public struct CertificateRecord: Identifiable, Codable, Hashable, Sendable {
     public var isExpired: Bool {
         expirationDate < Date()
     }
+}
+
+// MARK: - Signing Power Options, Defaults & Custom Plist
+
+public enum InstallMethod: String, Codable, CaseIterable, Sendable {
+    case localOTA
+    case lanWiFi
+    case shareExport
+
+    public func label(_ lang: AppLanguage) -> String {
+        switch (self, lang) {
+        case (.localOTA, .vi): return "OTA Trực tiếp (Backloop)"
+        case (.localOTA, .en): return "Local HTTPS OTA"
+        case (.lanWiFi, .vi): return "OTA Qua Mạng LAN (QR)"
+        case (.lanWiFi, .en): return "LAN Wi-Fi OTA"
+        case (.shareExport, .vi): return "Xuất / Chia sẻ IPA"
+        case (.shareExport, .en): return "Share / Export IPA"
+        }
+    }
+}
+
+public enum ZipCompressionLevel: Int, Codable, CaseIterable, Sendable {
+    case none = 0
+    case fast = 1
+    case balanced = 6
+    case maximum = 9
+
+    public func label(_ lang: AppLanguage) -> String {
+        switch (self, lang) {
+        case (.none, .vi): return "Không nén (Siêu tốc)"
+        case (.none, .en): return "None (Fastest)"
+        case (.fast, .vi): return "Nhanh"
+        case (.fast, .en): return "Fast"
+        case (.balanced, .vi): return "Cân bằng"
+        case (.balanced, .en): return "Balanced"
+        case (.maximum, .vi): return "Tối đa (Nhỏ nhất)"
+        case (.maximum, .en): return "Maximum"
+        }
+    }
+}
+
+public enum AppAppearanceOverride: String, Codable, CaseIterable, Sendable {
+    case automatic
+    case light
+    case dark
+
+    public func label(_ lang: AppLanguage) -> String {
+        switch (self, lang) {
+        case (.automatic, .vi): return "Tự động"
+        case (.automatic, .en): return "System"
+        case (.light, .vi): return "Luôn Sáng"
+        case (.light, .en): return "Always Light"
+        case (.dark, .vi): return "Luôn Tối"
+        case (.dark, .en): return "Always Dark"
+        }
+    }
+}
+
+public enum PlistValueType: String, Codable, CaseIterable, Sendable {
+    case string
+    case bool
+    case int
+}
+
+public struct PlistCustomEntry: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var key: String
+    public var valueType: PlistValueType
+    public var stringValue: String
+    public var boolValue: Bool
+    public var intValue: Int
+
+    public init(
+        id: UUID = UUID(),
+        key: String,
+        valueType: PlistValueType = .string,
+        stringValue: String = "",
+        boolValue: Bool = true,
+        intValue: Int = 0
+    ) {
+        self.id = id
+        self.key = key
+        self.valueType = valueType
+        self.stringValue = stringValue
+        self.boolValue = boolValue
+        self.intValue = intValue
+    }
+}
+
+public struct SigningDefaults: Codable, Hashable, Sendable {
+    public var ppqProtection: Bool = false
+    public var ppqSuffix: String = ""
+    public var defaultCompression: ZipCompressionLevel = .balanced
+    public var defaultAppearance: AppAppearanceOverride = .automatic
+    public var removeProvisioningDefault: Bool = false
+    public var forceFileSharingDefault: Bool = true
+    public var liquidGlassCompatDefault: Bool = false
+    public var keepOriginalIPA: Bool = true
+    public var installMethod: InstallMethod = .localOTA
+    public var customOTAPort: UInt16 = 0
+    public var bundleIDReplacements: [String: String] = [:]
+    public var displayNameReplacements: [String: String] = [:]
+
+    public init() {}
 }
 
 // MARK: - Tweaks, Signing Options, Presets, Downloads & Logs
@@ -286,6 +465,8 @@ public struct SigningOptions: Codable, Hashable, Sendable {
     public var version: String = ""
     public var minOSVersion: String = ""
     public var customIconData: Data? = nil
+    public var iconBadgeText: String? = nil
+
     public var enableFileSharing: Bool = true
     public var enableiPadSupport: Bool = false
     public var forceFullscreen: Bool = false
@@ -294,14 +475,41 @@ public struct SigningOptions: Codable, Hashable, Sendable {
     public var removePlugIns: Bool = false
     public var removeProvisioningAfterSign: Bool = false
     public var disableMinFrameDuration: Bool = false
+    public var supportsDocumentBrowser: Bool = false
+    public var allowArbitraryLoads: Bool = false
+    public var removeMinimumOSVersion: Bool = false
+    public var liquidGlassCompat: Bool = false
+    public var appearanceOverride: AppAppearanceOverride = .automatic
+
     public var adHocSign: Bool = false
+    public var ppqProtection: Bool = false
+    public var ppqSuffix: String = ""
     public var ppqRandomSuffix: Bool = false
     public var weakInject: Bool = true
     public var rewriteSubstratePaths: Bool = true
+    public var compressionLevel: ZipCompressionLevel = .balanced
+
     public var selectedTweakIDs: [UUID] = []
     public var dylibsToRemove: [String] = []
+    public var dylibPathReplacements: [String: String] = [:]
+    public var removedPlugInNames: Set<String> = []
+    public var customURLSchemes: [String] = []
+    public var customPlistEntries: [PlistCustomEntry] = []
+    public var customEntitlementsXML: String? = nil
 
     public init() {}
+
+    public static func fromDefaults(_ defaults: SigningDefaults) -> SigningOptions {
+        var opts = SigningOptions()
+        opts.enableFileSharing = defaults.forceFileSharingDefault
+        opts.removeProvisioningAfterSign = defaults.removeProvisioningDefault
+        opts.liquidGlassCompat = defaults.liquidGlassCompatDefault
+        opts.appearanceOverride = defaults.defaultAppearance
+        opts.compressionLevel = defaults.defaultCompression
+        opts.ppqProtection = defaults.ppqProtection
+        opts.ppqSuffix = defaults.ppqSuffix
+        return opts
+    }
 }
 
 public struct SigningPreset: Identifiable, Codable, Hashable, Sendable {

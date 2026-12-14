@@ -559,17 +559,44 @@ public struct TAppIOSBottomGlassSearchBar: View {
         .padding(.horizontal, 16)
         .frame(height: 46)
         .background {
-            if !palette.reduceTransparency {
-                Capsule().fill(palette.isDark ? Color(tAppHex: 0x1E1E2C).opacity(0.92) : Color.white.opacity(0.92))
-            } else {
-                Capsule().fill(palette.isDark ? palette.card.opacity(0.98) : Color.white.opacity(0.98))
-            }
+            Capsule()
+                .fill(palette.card)
         }
         .shadow(
-            color: Color.black.opacity(palette.isDark ? 0.30 : 0.08),
+            color: palette.isDark ? Color.black.opacity(0.38) : Color(tAppHex: 0x0F172A, alpha: 0.10),
             radius: 14,
             y: 4
         )
+    }
+}
+
+/// Bottom floating search wrapper with smooth canvas scrim to prevent scrolled rows from bleeding behind the search bar or tab bar.
+public struct TAppIOSFloatingSearchContainer: View {
+    @Binding public var text: String
+    public var placeholder: String
+    public let palette: TAppIOSPalette
+
+    public init(text: Binding<String>, placeholder: String, palette: TAppIOSPalette) {
+        self._text = text
+        self.placeholder = placeholder
+        self.palette = palette
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            LinearGradient(
+                colors: [palette.canvas.opacity(0.0), palette.canvas.opacity(0.92), palette.canvas],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 18)
+            .allowsHitTesting(false)
+
+            TAppIOSBottomGlassSearchBar(text: $text, placeholder: placeholder, palette: palette)
+                .padding(.horizontal, 18)
+                .padding(.bottom, 10)
+                .background(palette.canvas.opacity(0.96))
+        }
     }
 }
 

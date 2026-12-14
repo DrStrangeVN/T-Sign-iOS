@@ -7,6 +7,7 @@ struct MainTabView: View {
     @EnvironmentObject var sourceEngine: SourceEngine
     @EnvironmentObject var downloader: TurboDownloadManager
     @EnvironmentObject var signer: TSignEngine
+    @EnvironmentObject var updater: AppUpdateManager
     @Environment(\.tAppIOSPalette) var palette
 
     @Binding var selectedTab: Int
@@ -24,6 +25,7 @@ struct MainTabView: View {
                 .tabItem {
                     Label(L10n.t("Thư viện", "Library", lang: store.language), systemImage: "shippingbox.fill")
                 }
+                .badge(sourceEngine.availableAppUpdates(for: store.localIPAs).count)
                 .tag(1)
 
             CertificatesView()
@@ -36,6 +38,7 @@ struct MainTabView: View {
                 .tabItem {
                     Label(L10n.t("Công cụ", "Tools", lang: store.language), systemImage: "wrench.and.screwdriver.fill")
                 }
+                .badge(updater.availableUpdate != nil ? "1" : nil)
                 .tag(3)
         }
         .task {

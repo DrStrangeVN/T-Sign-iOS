@@ -2,6 +2,7 @@
 
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SigningStudioSheet: View {
     @EnvironmentObject var store: WorkspaceStore
@@ -10,14 +11,54 @@ struct SigningStudioSheet: View {
     @Environment(\.dismiss) var dismiss
 
     let item: LocalIPAItem
+    var initialOptions: SigningOptions? = nil
     let onSigned: (LocalIPAItem) -> Void
 
+    enum StudioTab: Int, CaseIterable {
+        case basic = 0
+        case plist = 1
+        case binaries = 2
+        case advanced = 3
+
+        func title(_ lang: AppLanguage) -> String {
+            switch (self, lang) {
+            case (.basic, .vi): return "Cơ bản"
+            case (.basic, .en): return "General"
+            case (.plist, .vi): return "Info.plist"
+            case (.plist, .en): return "Info.plist"
+            case (.binaries, .vi): return "PlugIns & Dylib"
+            case (.binaries, .en): return "Binaries"
+            case (.advanced, .vi): return "Nâng cao"
+            case (.advanced, .en): return "Advanced"
+            }
+        }
+    }
+
+    @State private var activeTab: StudioTab = .basic
     @State private var options = SigningOptions()
     @State private var selectedCertID: UUID?
     @State private var photoPickerItem: PhotosPickerItem?
     @State private var presetName: String = ""
     @State private var showSavePresetAlert: Bool = false
     @State private var errorMessage: String?
+
+    // Info.plist custom KV & URL schemes inputs
+    @State private var newScheme: String = ""
+    @State private var newPlistKey: String = ""
+    @State private var newPlistType: PlistValueType = .string
+    @State private var newPlistStringVal: String = ""
+    @State private var newPlistBoolVal: Bool = true
+    @State private var newPlistIntVal: String = "0"
+
+    // Deep inspection
+    @State private var inspection: BundleInspectionResult?
+    @State private var isInspecting: Bool = false
+    @State private var customEntitlementsText: String = ""
+    @State private var showEntitlementsImporter: Bool = false
+
+    // Dylib path rewrite
+    @State private var dylibRewriteOld: String = ""
+    @State private var dylibRewriteNew: String = ""
 
     var body: some View {
         NavigationStack {
@@ -28,20 +69,30 @@ struct SigningStudioSheet: View {
                     VStack(alignment: .leading, spacing: 18) {
                         appHeaderCard
 
-                        certificateSection
+                        studioTabStrip
 
-                        identitySection
-
-                        capabilitiesSection
-
-                        tweakInjectionSection
-
-                        if !item.dylibs.isEmpty {
-                            existingDylibsSection
-                        }
-
-                        if !store.presets.isEmpty {
-                            presetsSection
+                        switch activeTab {
+                        case .basic:
+                            certificateSection
+                            identitySection
+                            compressionSection
+                            if !store.presets.isEmpty { presetsSection }
+                        case .plist:
+                            capabilitiesSection
+                            appearanceSection
+                            urlSchemesSection
+                            customPlistSection
+                        case .binaries:
+                            machOSummaryCard
+                            plugInsSection
+                            frameworksAndExportSection
+                            tweakInjectionSection
+                            if !item.dylibs.isEmpty || !(inspection?.linkedDylibs.isEmpty ?? true) {
+                                existingDylibsSection
+                            }
+                        case .advanced:
+                            entitlementsOverrideSection
+                            extraSigningFlagsSection
                         }
 
                         if signer.isSigning {
@@ -85,25 +136,42 @@ struct SigningStudioSheet: View {
                     Button(L10n.t("Huỷ", "Cancel", lang: store.language)) { dismiss() }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showSavePresetAlert = true
-                    } label: {
+                    Button { showSavePresetAlert = true } label: {
                         Image(systemName: "bookmark.fill")
                     }
                 }
             }
             .onAppear {
-                options.displayName = item.displayName
-                options.bundleIdentifier = item.bundleIdentifier
-                options.version = item.version
-                options.minOSVersion = item.minOSVersion ?? ""
+                if let initialOptions {
+                    options = initialOptions
+                } else {
+                    options = SigningOptions.fromDefaults(store.signingDefaults)
+                    options.displayName = store.signingDefaults.displayNameReplacements[item.bundleIdentifier] ?? item.displayName
+                    options.bundleIdentifier = store.signingDefaults.bundleIDReplacements[item.bundleIdentifier] ?? item.bundleIdentifier
+                    options.version = item.version
+                    options.minOSVersion = item.minOSVersion ?? ""
+                }
                 selectedCertID = store.selectedCertificateID ?? store.certificates.first?.id
                 options.adHocSign = (selectedCertID == nil)
+                customEntitlementsText = options.customEntitlementsXML ?? ""
+            }
+            .task {
+                await loadDeepInspection()
             }
             .onChange(of: photoPickerItem) { _, newItem in
                 Task {
                     if let data = try? await newItem?.loadTransferable(type: Data.self) {
                         options.customIconData = data
+                    }
+                }
+            }
+            .fileImporter(isPresented: $showEntitlementsImporter, allowedContentTypes: [.item]) { res in
+                if case .success(let url) = res {
+                    let accessed = url.startAccessingSecurityScopedResource()
+                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                    if let xml = try? String(contentsOf: url, encoding: .utf8) {
+                        customEntitlementsText = xml
+                        options.customEntitlementsXML = xml
                     }
                 }
             }
@@ -127,6 +195,32 @@ struct SigningStudioSheet: View {
         }
     }
 
+    private var studioTabStrip: some View {
+        HStack(spacing: 5) {
+            ForEach(StudioTab.allCases, id: \.rawValue) { tab in
+                let active = activeTab == tab
+                Button {
+                    withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
+                        activeTab = tab
+                    }
+                } label: {
+                    Text(tab.title(store.language))
+                        .font(.system(size: 12, weight: active ? .bold : .medium))
+                        .foregroundStyle(active ? .white : palette.secondaryText)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(active ? palette.accent : palette.cardSecondary)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(5)
+        .tAppBorderlessCard(palette: palette, cornerRadius: 14)
+    }
+
     private var appHeaderCard: some View {
         HStack(spacing: 14) {
             PhotosPicker(selection: $photoPickerItem, matching: .images) {
@@ -148,7 +242,7 @@ struct SigningStudioSheet: View {
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(item.displayName)
+                Text(options.displayName.isEmpty ? item.displayName : options.displayName)
                     .font(.system(size: 18, weight: .bold))
                     .foregroundStyle(palette.primaryText)
                 Text("\(item.formattedSize) · v\(item.version)")
@@ -185,17 +279,15 @@ struct SigningStudioSheet: View {
                 .padding(.vertical, 12)
 
                 if !options.adHocSign {
-                    Rectangle().fill(palette.divider).frame(height: 0.67).padding(.leading, 14)
+                    divider
                     if store.certificates.isEmpty {
-                        Text(L10n.t("Chưa có chứng chỉ nào. Vào tab Chứng chỉ để nhập .p12 & .mobileprovision.", "No certificates imported yet.", lang: store.language))
+                        Text(L10n.t("Chưa có chứng chỉ nào. Vào tab Chứng chỉ để nhập .p12 hoặc gói .zip.", "No certificates imported yet.", lang: store.language))
                             .font(.system(size: 13))
                             .foregroundStyle(palette.warning)
                             .padding(14)
                     } else {
                         ForEach(Array(store.certificates.enumerated()), id: \.element.id) { idx, cert in
-                            Button {
-                                selectedCertID = cert.id
-                            } label: {
+                            Button { selectedCertID = cert.id } label: {
                                 HStack(spacing: 10) {
                                     TAppIOSStatusDot(active: cert.ocspStatus == .valid || !cert.isExpired)
                                     VStack(alignment: .leading, spacing: 2) {
@@ -214,10 +306,7 @@ struct SigningStudioSheet: View {
                                 .padding(.vertical, 11)
                             }
                             .buttonStyle(.plain)
-
-                            if idx < store.certificates.count - 1 {
-                                Rectangle().fill(palette.divider).frame(height: 0.67).padding(.leading, 34)
-                            }
+                            if idx < store.certificates.count - 1 { divider }
                         }
                     }
                 }
@@ -227,12 +316,12 @@ struct SigningStudioSheet: View {
 
     private var identitySection: some View {
         TAppIOSGroupedSection(
-            title: L10n.t("Thông tin định danh", "Bundle Metadata", lang: store.language),
+            title: L10n.t("Thông tin định danh & PPQ", "Bundle Identity & PPQ", lang: store.language),
             palette: palette
         ) {
             VStack(spacing: 0) {
                 inputRow(L10n.t("Tên hiển thị", "Display Name", lang: store.language), text: $options.displayName)
-                Rectangle().fill(palette.divider).frame(height: 0.67).padding(.leading, 14)
+                divider
                 HStack {
                     inputRow("Bundle ID", text: $options.bundleIdentifier)
                     Button {
@@ -250,66 +339,365 @@ struct SigningStudioSheet: View {
                     .buttonStyle(.plain)
                     .padding(.trailing, 14)
                 }
-                Rectangle().fill(palette.divider).frame(height: 0.67).padding(.leading, 14)
+                divider
                 inputRow(L10n.t("Phiên bản", "Version", lang: store.language), text: $options.version)
-                Rectangle().fill(palette.divider).frame(height: 0.67).padding(.leading, 14)
+                divider
                 inputRow(L10n.t("iOS Tối thiểu", "Min iOS", lang: store.language), text: $options.minOSVersion)
+                divider
+                inputRow(
+                    L10n.t("Nhãn Clone", "Icon Badge", lang: store.language),
+                    text: Binding(
+                        get: { options.iconBadgeText ?? "" },
+                        set: { options.iconBadgeText = $0.isEmpty ? nil : $0 }
+                    )
+                )
+                divider
+                toggleRow(L10n.t("Bảo vệ PPQ tự động", "Auto PPQ Protection", lang: store.language), binding: $options.ppqProtection)
             }
         }
     }
 
-    private func inputRow(_ label: String, text: Binding<String>) -> some View {
-        HStack(spacing: 10) {
-            Text(label)
-                .font(.system(size: 13.5, weight: .medium))
-                .foregroundStyle(palette.secondaryText)
-                .frame(width: 98, alignment: .leading)
-            TextField(label, text: text)
-                .font(.system(size: 14))
-                .foregroundStyle(palette.primaryText)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
+    private var compressionSection: some View {
+        TAppIOSGroupedSection(
+            title: L10n.t("Mức nén đóng gói IPA", "IPA ZIP Compression", lang: store.language),
+            palette: palette
+        ) {
+            HStack(spacing: 6) {
+                ForEach(ZipCompressionLevel.allCases, id: \.rawValue) { level in
+                    let active = options.compressionLevel == level
+                    Button { options.compressionLevel = level } label: {
+                        Text(level.label(store.language))
+                            .font(.system(size: 11.5, weight: active ? .bold : .medium))
+                            .foregroundStyle(active ? .white : palette.primaryText)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(active ? palette.accent : palette.cardSecondary)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(10)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
     }
 
     private var capabilitiesSection: some View {
         TAppIOSGroupedSection(
-            title: L10n.t("Tuỳ chỉnh nâng cao", "Power Modifications", lang: store.language),
+            title: L10n.t("Cấu hình Info.plist nhanh", "Quick Info.plist Flags", lang: store.language),
             palette: palette
         ) {
             VStack(spacing: 0) {
                 toggleRow(L10n.t("Bật chia sẻ tệp (Files App)", "Enable File Sharing (UIFileSharing)", lang: store.language), binding: $options.enableFileSharing)
                 divider
+                toggleRow(L10n.t("Hỗ trợ Document Browser", "Supports Document Browser", lang: store.language), binding: $options.supportsDocumentBrowser)
+                divider
                 toggleRow(L10n.t("Hỗ trợ đa nhiệm iPad", "Enable iPad Support", lang: store.language), binding: $options.enableiPadSupport)
+                divider
+                toggleRow(L10n.t("Toàn màn hình (UIRequiresFullScreen)", "Force Full Screen", lang: store.language), binding: $options.forceFullscreen)
                 divider
                 toggleRow(L10n.t("Xoá giới hạn thiết bị (UISupportedDevices)", "Remove SupportedDevices Limit", lang: store.language), binding: $options.removeSupportedDevices)
                 divider
-                toggleRow(L10n.t("Gỡ ứng dụng Apple Watch", "Remove Watch App", lang: store.language), binding: $options.removeWatchApp)
-                divider
-                toggleRow(L10n.t("Gỡ Extensions / PlugIns", "Remove PlugIns", lang: store.language), binding: $options.removePlugIns)
+                toggleRow(L10n.t("Xoá MinimumOSVersion", "Remove MinimumOSVersion", lang: store.language), binding: $options.removeMinimumOSVersion)
                 divider
                 toggleRow(L10n.t("Mở khoá 120Hz ProMotion", "Enable 120Hz ProMotion", lang: store.language), binding: $options.disableMinFrameDuration)
                 divider
-                toggleRow(L10n.t("Xoá file .mobileprovision sau khi ký", "Remove embedded.mobileprovision", lang: store.language), binding: $options.removeProvisioningAfterSign)
+                toggleRow(L10n.t("Tắt Liquid Glass iOS 26 (Compat Mode)", "UIDesignRequiresCompatibility", lang: store.language), binding: $options.liquidGlassCompat)
                 divider
-                toggleRow(L10n.t("Thêm hậu tố PPQ ngẫu nhiên", "Append PPQ Random Suffix", lang: store.language), binding: $options.ppqRandomSuffix, showDivider: false)
+                toggleRow(L10n.t("Cho phép HTTP (NSAllowsArbitraryLoads)", "Allow Arbitrary HTTP Loads", lang: store.language), binding: $options.allowArbitraryLoads)
             }
         }
     }
 
-    private var divider: some View {
-        Rectangle().fill(palette.divider).frame(height: 0.67).padding(.leading, 14)
+    private var appearanceSection: some View {
+        TAppIOSGroupedSection(
+            title: L10n.t("Ép giao diện ứng dụng", "Force App Appearance", lang: store.language),
+            palette: palette
+        ) {
+            HStack(spacing: 8) {
+                ForEach(AppAppearanceOverride.allCases, id: \.rawValue) { mode in
+                    let active = options.appearanceOverride == mode
+                    Button { options.appearanceOverride = mode } label: {
+                        Text(mode.label(store.language))
+                            .font(.system(size: 13, weight: active ? .bold : .medium))
+                            .foregroundStyle(active ? .white : palette.primaryText)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(active ? palette.accent : palette.cardSecondary)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(10)
+        }
     }
 
-    private func toggleRow(_ title: String, binding: Binding<Bool>, showDivider: Bool = true) -> some View {
-        Toggle(title, isOn: binding)
-            .font(.system(size: 14.5))
-            .foregroundStyle(palette.primaryText)
-            .tint(palette.accent)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+    private var urlSchemesSection: some View {
+        TAppIOSGroupedSection(
+            title: "URL Schemes (CFBundleURLSchemes)",
+            palette: palette
+        ) {
+            VStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    TextField("myapp", text: $newScheme)
+                        .font(.system(size: 14, design: .monospaced))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .padding(9)
+                        .background(palette.cardSecondary)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    Button {
+                        let clean = newScheme.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !clean.isEmpty && !options.customURLSchemes.contains(clean) {
+                            options.customURLSchemes.append(clean)
+                            newScheme = ""
+                        }
+                    } label: {
+                        Text(L10n.t("Thêm", "Add", lang: store.language))
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(palette.accent)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                let detected = inspection?.urlSchemes ?? []
+                if !detected.isEmpty {
+                    Text("Hiện có: \(detected.joined(separator: ", "))")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                if !options.customURLSchemes.isEmpty {
+                    ForEach(options.customURLSchemes, id: \.self) { scheme in
+                        HStack {
+                            Text(scheme)
+                                .font(.system(size: 13, design: .monospaced))
+                                .foregroundStyle(palette.primaryText)
+                            Spacer()
+                            Button {
+                                options.customURLSchemes.removeAll { $0 == scheme }
+                            } label: {
+                                Image(systemName: "trash").foregroundStyle(palette.danger)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .padding(12)
+        }
+    }
+
+    private var customPlistSection: some View {
+        TAppIOSGroupedSection(
+            title: L10n.t("Thêm Key Info.plist tuỳ chỉnh", "Custom Info.plist Key/Value", lang: store.language),
+            palette: palette
+        ) {
+            VStack(spacing: 10) {
+                TextField("Key (vd: ITSAppUsesNonExemptEncryption)", text: $newPlistKey)
+                    .font(.system(size: 13, design: .monospaced))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .padding(9)
+                    .background(palette.cardSecondary)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                Picker("Type", selection: $newPlistType) {
+                    Text("String").tag(PlistValueType.string)
+                    Text("Bool").tag(PlistValueType.bool)
+                    Text("Int").tag(PlistValueType.int)
+                }
+                .pickerStyle(.segmented)
+
+                HStack {
+                    switch newPlistType {
+                    case .string:
+                        TextField("Value", text: $newPlistStringVal)
+                            .font(.system(size: 13))
+                            .padding(9)
+                            .background(palette.cardSecondary)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    case .bool:
+                        Toggle("Bool Value", isOn: $newPlistBoolVal).tint(palette.accent)
+                    case .int:
+                        TextField("0", text: $newPlistIntVal)
+                            .keyboardType(.numberPad)
+                            .font(.system(size: 13, design: .monospaced))
+                            .padding(9)
+                            .background(palette.cardSecondary)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+
+                    Button {
+                        let k = newPlistKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !k.isEmpty else { return }
+                        let entry = PlistCustomEntry(
+                            key: k,
+                            valueType: newPlistType,
+                            stringValue: newPlistStringVal,
+                            boolValue: newPlistBoolVal,
+                            intValue: Int(newPlistIntVal) ?? 0
+                        )
+                        options.customPlistEntries.append(entry)
+                        newPlistKey = ""
+                        newPlistStringVal = ""
+                    } label: {
+                        Text(L10n.t("Thêm", "Add", lang: store.language))
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(palette.accent)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                ForEach(options.customPlistEntries) { entry in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(entry.key).font(.caption.monospaced().weight(.bold)).foregroundStyle(palette.primaryText)
+                            Text(displayValue(entry)).font(.caption2.monospaced()).foregroundStyle(palette.accent)
+                        }
+                        Spacer()
+                        Button {
+                            options.customPlistEntries.removeAll { $0.id == entry.id }
+                        } label: {
+                            Image(systemName: "trash").foregroundStyle(palette.danger)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(12)
+        }
+    }
+
+    private func displayValue(_ e: PlistCustomEntry) -> String {
+        switch e.valueType {
+        case .string: return "String: \(e.stringValue)"
+        case .bool: return "Bool: \(e.boolValue ? "YES" : "NO")"
+        case .int: return "Int: \(e.intValue)"
+        }
+    }
+
+    private var machOSummaryCard: some View {
+        TAppIOSGroupedSection(
+            title: L10n.t("Phân tích Mach-O", "Mach-O Inspector", lang: store.language),
+            palette: palette
+        ) {
+            if isInspecting {
+                HStack(spacing: 10) {
+                    ProgressView().tint(palette.accent)
+                    Text(L10n.t("Đang quét cấu trúc IPA...", "Scanning IPA structure...", lang: store.language))
+                        .font(.subheadline)
+                        .foregroundStyle(palette.secondaryText)
+                }
+                .padding(14)
+            } else if let ins = inspection {
+                VStack(spacing: 0) {
+                    infoRow("Executable", ins.executableName)
+                    divider
+                    infoRow("Architectures", ins.architectures.joined(separator: ", "))
+                    divider
+                    infoRow(L10n.t("Trạng thái chữ ký", "Code Signature", lang: store.language),
+                            ins.isSigned ? L10n.t("Đã ký", "Signed", lang: store.language) : L10n.t("Chưa ký", "Unsigned", lang: store.language))
+                }
+            }
+        }
+    }
+
+    private var plugInsSection: some View {
+        TAppIOSGroupedSection(
+            title: "PlugIns (.appex)",
+            palette: palette
+        ) {
+            VStack(spacing: 0) {
+                toggleRow(L10n.t("Gỡ toàn bộ PlugIns & Watch App", "Remove All PlugIns & Watch App", lang: store.language), binding: $options.removePlugIns)
+                if let plugIns = inspection?.plugIns, !plugIns.isEmpty, !options.removePlugIns {
+                    ForEach(plugIns) { plugin in
+                        divider
+                        let markedRemove = options.removedPlugInNames.contains(plugin.name)
+                        Button {
+                            if markedRemove { options.removedPlugInNames.remove(plugin.name) }
+                            else { options.removedPlugInNames.insert(plugin.name) }
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(plugin.name)
+                                        .font(.system(size: 13.5, weight: .medium))
+                                        .foregroundStyle(markedRemove ? palette.danger : palette.primaryText)
+                                        .strikethrough(markedRemove)
+                                    Text(plugin.formattedSize)
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(palette.secondaryText)
+                                }
+                                Spacer()
+                                Text(markedRemove ? L10n.t("Sẽ xoá", "Remove", lang: store.language) : L10n.t("Giữ lại", "Keep", lang: store.language))
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(markedRemove ? palette.danger : palette.accent)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    private var frameworksAndExportSection: some View {
+        TAppIOSGroupedSection(
+            title: L10n.t("Frameworks nhúng (Xuất vào Kho Tweak)", "Embedded Frameworks (Export to Vault)", lang: store.language),
+            palette: palette
+        ) {
+            if let fws = inspection?.frameworks, !fws.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(Array(fws.enumerated()), id: \.element.id) { idx, fw in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(fw.name)
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(palette.primaryText)
+                                    .lineLimit(1)
+                                Text(fw.formattedSize)
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(palette.secondaryText)
+                            }
+                            Spacer()
+                            Button {
+                                exportToTweakVault(fw)
+                            } label: {
+                                Text(L10n.t("Xuất Tweak", "Export", lang: store.language))
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(palette.accent)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(palette.editPillBg)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        if idx < fws.count - 1 { divider }
+                    }
+                }
+            } else {
+                Text(L10n.t("Không tìm thấy Framework rời trong Frameworks/", "No embedded Frameworks found", lang: store.language))
+                    .font(.caption)
+                    .foregroundStyle(palette.secondaryText)
+                    .padding(14)
+            }
+        }
     }
 
     private var tweakInjectionSection: some View {
@@ -360,12 +748,13 @@ struct SigningStudioSheet: View {
     }
 
     private var existingDylibsSection: some View {
-        TAppIOSGroupedSection(
-            title: L10n.t("Dylib có sẵn (chạm để gỡ)", "Existing Dylibs (tap to remove)", lang: store.language),
+        let dylibs = inspection?.linkedDylibs ?? item.dylibs
+        return TAppIOSGroupedSection(
+            title: L10n.t("Dylib liên kết (chạm để gỡ)", "Linked Dylibs (tap to remove)", lang: store.language),
             palette: palette
         ) {
             VStack(spacing: 0) {
-                ForEach(Array(item.dylibs.enumerated()), id: \.offset) { idx, dylib in
+                ForEach(Array(dylibs.enumerated()), id: \.offset) { idx, dylib in
                     let marked = options.dylibsToRemove.contains(dylib)
                     Button {
                         if marked { options.dylibsToRemove.removeAll { $0 == dylib } }
@@ -385,8 +774,100 @@ struct SigningStudioSheet: View {
                         .padding(.vertical, 10)
                     }
                     .buttonStyle(.plain)
-                    if idx < item.dylibs.count - 1 { divider }
+                    if idx < dylibs.count - 1 { divider }
                 }
+            }
+        }
+    }
+
+    private var entitlementsOverrideSection: some View {
+        TAppIOSGroupedSection(
+            title: L10n.t("Ghi đè Entitlements (.plist XML)", "Custom Entitlements Override", lang: store.language),
+            palette: palette
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Button { showEntitlementsImporter = true } label: {
+                        Label(L10n.t("Chọn file .entitlements", "Import .entitlements", lang: store.language), systemImage: "doc.badge.plus")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(palette.accent)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(palette.editPillBg)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    Spacer()
+                    if !customEntitlementsText.isEmpty {
+                        Button(L10n.t("Xoá", "Clear", lang: store.language)) {
+                            customEntitlementsText = ""
+                            options.customEntitlementsXML = nil
+                        }
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(palette.danger)
+                    }
+                }
+
+                TextEditor(text: $customEntitlementsText)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(palette.primaryText)
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 130)
+                    .padding(10)
+                    .background(palette.cardSecondary)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .onChange(of: customEntitlementsText) { _, val in
+                        options.customEntitlementsXML = val.isEmpty ? nil : val
+                    }
+            }
+            .padding(12)
+        }
+    }
+
+    private var extraSigningFlagsSection: some View {
+        TAppIOSGroupedSection(
+            title: L10n.t("Tuỳ chọn chứng chỉ & Dylib Path", "Provisioning & Path Rewrite", lang: store.language),
+            palette: palette
+        ) {
+            VStack(spacing: 0) {
+                toggleRow(L10n.t("Gỡ ứng dụng Apple Watch", "Remove Watch App", lang: store.language), binding: $options.removeWatchApp)
+                divider
+                toggleRow(L10n.t("Xoá file .mobileprovision sau khi ký", "Remove embedded.mobileprovision", lang: store.language), binding: $options.removeProvisioningAfterSign)
+                divider
+                VStack(spacing: 8) {
+                    TextField("Old path (e.g. /Library/Frameworks/...)", text: $dylibRewriteOld)
+                        .font(.caption.monospaced())
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .padding(8)
+                        .background(palette.cardSecondary)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    HStack {
+                        TextField("New path (e.g. @rpath/...)", text: $dylibRewriteNew)
+                            .font(.caption.monospaced())
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .padding(8)
+                            .background(palette.cardSecondary)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        Button(L10n.t("Đổi", "Map", lang: store.language)) {
+                            let old = dylibRewriteOld.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let new = dylibRewriteNew.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !old.isEmpty && !new.isEmpty {
+                                options.dylibPathReplacements[old] = new
+                                dylibRewriteOld = ""
+                                dylibRewriteNew = ""
+                            }
+                        }
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(palette.accent)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                }
+                .padding(12)
             }
         }
     }
@@ -419,6 +900,75 @@ struct SigningStudioSheet: View {
                 }
                 .padding(12)
             }
+        }
+    }
+
+    private func inputRow(_ label: String, text: Binding<String>) -> some View {
+        HStack(spacing: 10) {
+            Text(label)
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(palette.secondaryText)
+                .frame(width: 98, alignment: .leading)
+            TextField(label, text: text)
+                .font(.system(size: 14))
+                .foregroundStyle(palette.primaryText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+    }
+
+    private func infoRow(_ k: String, _ v: String) -> some View {
+        HStack {
+            Text(k).font(.system(size: 13, weight: .medium)).foregroundStyle(palette.secondaryText)
+            Spacer()
+            Text(v).font(.system(size: 13, design: .monospaced)).foregroundStyle(palette.primaryText)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private var divider: some View {
+        Rectangle().fill(palette.divider).frame(height: 0.67).padding(.leading, 14)
+    }
+
+    private func toggleRow(_ title: String, binding: Binding<Bool>) -> some View {
+        Toggle(title, isOn: binding)
+            .font(.system(size: 14.5))
+            .foregroundStyle(palette.primaryText)
+            .tint(palette.accent)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+    }
+
+    private func loadDeepInspection() async {
+        isInspecting = true
+        let ipaURL = store.ipaURL(for: item)
+        let tempRoot = store.tempDir
+        let result = try? await Task.detached(priority: .userInitiated) {
+            try ArchiveAndDebTool.inspectIPA(at: ipaURL, tempRoot: tempRoot)
+        }.value
+        inspection = result
+        isInspecting = false
+    }
+
+    private func exportToTweakVault(_ fw: BundleSubItem) {
+        let ipaURL = store.ipaURL(for: item)
+        do {
+            let exported = try ArchiveAndDebTool.exportEmbeddedBinary(
+                from: ipaURL,
+                relativeSubpath: fw.relativePath,
+                to: store.tweaksDir,
+                tempRoot: store.tempDir
+            )
+            let kind: TweakKind = exported.pathExtension.lowercased() == "framework" ? .framework : .dylib
+            let sz = store.directoryOrFileSize(exported)
+            store.tweaks.insert(TweakItem(name: exported.lastPathComponent, fileName: exported.lastPathComponent, kind: kind, fileSize: sz), at: 0)
+            store.saveTweaks()
+            errorMessage = L10n.t("Đã xuất \(exported.lastPathComponent) vào Kho Tweak.", "Exported \(exported.lastPathComponent) to Tweak Vault.", lang: store.language)
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 

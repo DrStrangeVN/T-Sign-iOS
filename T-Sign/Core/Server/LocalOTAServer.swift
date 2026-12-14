@@ -94,13 +94,13 @@ public final class LocalOTAServer: ObservableObject {
         return Data(xml.utf8)
     }
 
-    public static func loadBackloopIdentity() -> sec_identity_t? {
-        guard let url = Bundle.main.url(forResource: "backloop", withExtension: "p12"),
-              let p12Data = try? Data(contentsOf: url) else {
+    public static func loadBackloopIdentity(customP12URL: URL? = nil, password: String = "tsign") -> sec_identity_t? {
+        let url = customP12URL ?? Bundle.main.url(forResource: "backloop", withExtension: "p12")
+        guard let url, let p12Data = try? Data(contentsOf: url) else {
             return nil
         }
         var items: CFArray?
-        let status = SecPKCS12Import(p12Data as CFData, [kSecImportExportPassphrase as String: "tsign"] as CFDictionary, &items)
+        let status = SecPKCS12Import(p12Data as CFData, [kSecImportExportPassphrase as String: password] as CFDictionary, &items)
         guard status == errSecSuccess,
               let array = items as? [[String: Any]],
               let first = array.first,
@@ -129,7 +129,7 @@ public final class LocalOTAServer: ObservableObject {
             currentIconData = UIImage(systemName: "app.fill")?.pngData() ?? Data()
         }
 
-        guard let secIdentity = Self.loadBackloopIdentity() else {
+        guard let secIdentity = Self.loadBackloopIdentity(customP12URL: store.customBackloopP12URL) ?? Self.loadBackloopIdentity() else {
             state = .failed("Không tải được chứng chỉ TLS nội bộ backloop.p12.")
             return
         }
@@ -141,10 +141,28 @@ public final class LocalOTAServer: ObservableObject {
         let params = NWParameters(tls: tlsOptions, tcp: NWProtocolTCP.Options())
         params.allowLocalEndpointReuse = true
 
-        let nwListener = try NWListener(using: params)
+        let customPort = store.signingDefaults.customOTAPort
+        let nwListener: NWListener
+        if customPort > 1024, let nwPort = NWEndpoint.Port(rawValue: customPort), let preferred = try? NWListener(using: params, on: nwPort) {
+            nwListener = preferred
+        } else {
+            nwListener = try NWListener(using: params)
+        }
         self.listener = nwListener
 
         BackgroundKeepAlive.shared.retain(reason: "ota-server", enabled: store.keepAliveEnabled)
+
+        let backloopHost: String = {
+            if let custom = store.customBackloopDomain?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+                return custom
+            }
+            if let domainURL = Bundle.main.url(forResource: "backloop_domain", withExtension: "txt"),
+               let txt = try? String(contentsOf: domainURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+               !txt.isEmpty {
+                return "127-0-0-1.\(txt)"
+            }
+            return "127-0-0-1.backloop.dev"
+        }()
 
         nwListener.stateUpdateHandler = { [weak self] newState in
             Task { @MainActor in
@@ -153,7 +171,7 @@ public final class LocalOTAServer: ObservableObject {
                 case .ready:
                     if let port = self.listener?.port?.rawValue {
                         self.activePort = port
-                        let manifestURL = "https://127-0-0-1.backloop.dev:\(port)/manifest.plist"
+                        let manifestURL = "https://\(backloopHost):\(port)/manifest.plist"
                         var comps = URLComponents(string: "itms-services://")!
                         comps.queryItems = [
                             URLQueryItem(name: "action", value: "download-manifest"),
@@ -162,11 +180,12 @@ public final class LocalOTAServer: ObservableObject {
                         self.itmsURL = comps.url
 
                         if let lanIP = WiFiUploaderServer.localWiFiAddress() {
-                            let lanHost = lanIP.replacingOccurrences(of: ".", with: "-") + ".backloop.dev"
+                            let domainSuffix = backloopHost.split(separator: ".", maxSplits: 1).dropFirst().first.map(String.init) ?? "backloop.dev"
+                            let lanHost = lanIP.replacingOccurrences(of: ".", with: "-") + "." + domainSuffix
                             self.lanInstallURL = URL(string: "https://\(lanHost):\(port)/install")
                         }
                         self.state = .servingManifest
-                        WorkspaceStore.shared.appendLog("OTA", "Máy chủ HTTPS sẵn sàng tại cổng \(port) cho \(item.displayName)", level: .info)
+                        WorkspaceStore.shared.appendLog("OTA", "Máy chủ HTTPS sẵn sàng tại \(backloopHost):\(port) cho \(item.displayName)", level: .info)
                     }
                 case .failed(let err):
                     self.state = .failed(err.localizedDescription)
