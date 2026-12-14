@@ -1,0 +1,54 @@
+name: Build T-Sign iOS IPA
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+
+      - name: Install tools
+        run: brew install xcodegen
+
+      - name: Fetch loopback TLS certificate
+        run: make certs
+
+      - name: Generate Xcode project
+        run: make project
+
+      - name: Run unit tests on iOS Simulator
+        run: |
+          SIM_UDID=$(xcrun simctl list devices available | grep -m1 "iPhone" | sed -E 's/.*\(([A-F0-9-]+)\).*/\1/')
+          xcodebuild test -project T-Sign.xcodeproj -scheme T-Sign -destination "platform=iOS Simulator,id=$SIM_UDID"
+
+      - name: Build unsigned Release IPA
+        run: |
+          xcodebuild build \
+            -project T-Sign.xcodeproj \
+            -scheme T-Sign \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath .build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+          mkdir -p build/Payload
+          cp -R .build/DerivedData/Build/Products/Release-iphoneos/T-Sign.app build/Payload/T-Sign.app
+          codesign --force --sign - --timestamp=none build/Payload/T-Sign.app
+          ditto -c -k --sequesterRsrc --keepParent build/Payload build/T-Sign-1.0.0.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: T-Sign-iOS-IPA
+          path: build/T-Sign-1.0.0.ipa

@@ -1,0 +1,11 @@
+# Xcode & Swift
+.build/
+build/
+DerivedData/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+xcuserdata/
+.DS_Store
+
+# Temporary files
+*.tmp
+*.log

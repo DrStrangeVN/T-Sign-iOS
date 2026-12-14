@@ -1,0 +1,76 @@
+{
+  "sources": [
+    {
+      "name": "AltStore Official",
+      "url": "https://apps.altstore.io",
+      "category": "Official",
+      "description": "Delta, Clip & official AltStore utilities"
+    },
+    {
+      "name": "SideStore Official",
+      "url": "https://apps.sidestore.io",
+      "category": "Official",
+      "description": "Official SideStore core apps"
+    },
+    {
+      "name": "SideStore Community",
+      "url": "https://community-apps.sidestore.io/sidecommunity.json",
+      "category": "Community",
+      "description": "Curated open-source & emulator picks"
+    },
+    {
+      "name": "Feather Repository",
+      "url": "https://raw.githubusercontent.com/claration/feather/main/app-repo.json",
+      "category": "Signers",
+      "description": "Official Feather releases"
+    },
+    {
+      "name": "KSign Repository",
+      "url": "https://raw.githubusercontent.com/Nyasami/Ksign/main/repo.json",
+      "category": "Signers",
+      "description": "Official KSign releases"
+    },
+    {
+      "name": "UTM Virtualization",
+      "url": "https://alt.getutm.app",
+      "category": "Tools",
+      "description": "Run virtual machines on iOS/iPadOS"
+    },
+    {
+      "name": "Provenance Emulator",
+      "url": "https://provenance-emu.com/apps.json",
+      "category": "Emulators",
+      "description": "Multi-system retro console emulator"
+    },
+    {
+      "name": "RandomSource",
+      "url": "https://randomblock1.com/altstore/apps.json",
+      "category": "Utilities",
+      "description": "Open-source developer & media utilities"
+    },
+    {
+      "name": "Quantum Source",
+      "url": "https://quarksources.github.io/quantumsource.json",
+      "category": "Community",
+      "description": "Large curated open IPA catalog"
+    },
+    {
+      "name": "WuXu's Library",
+      "url": "https://wuxu1.github.io/wuxu-complete.json",
+      "category": "Community",
+      "description": "Popular community utilities & apps"
+    },
+    {
+      "name": "DriftyWinds Repo",
+      "url": "https://raw.githubusercontent.com/driftywinds/driftywinds.github.io/master/AltStore/apps.json",
+      "category": "Utilities",
+      "description": "Tweaked & utility IPA builds"
+    },
+    {
+      "name": "iSH Shell",
+      "url": "https://ish.app/altstore.json",
+      "category": "Tools",
+      "description": "Alpine Linux shell on iOS"
+    }
+  ]
+}
