@@ -372,4 +372,47 @@ final class TSignCoreTests: XCTestCase {
         XCTAssertEqual(extracted.pack.provisionURL.lastPathComponent, "real.mobileprovision")
         XCTAssertEqual(extracted.pack.discoveredPassword, "pass123")
     }
+
+    func testExtractPasswordCandidatesHandlesLabeledPassTxt() {
+        let labeled = "Password: 1\n"
+        XCTAssertEqual(MobileProvisionParser.extractPasswordCandidates(from: labeled).first, "1")
+
+        let localized = "Mật khẩu: applep12.com\n"
+        XCTAssertEqual(MobileProvisionParser.extractPasswordCandidates(from: localized).first, "applep12.com")
+
+        let quoted = "pw = \"123456\"\n"
+        XCTAssertEqual(MobileProvisionParser.extractPasswordCandidates(from: quoted).first, "123456")
+    }
+
+    func testOpenSSLValidateP12SupportsPBES2SHA256() throws {
+        let p12Data = try XCTUnwrap(
+            MobileProvisionParser._createPBES2PKCS12ForTesting(commonName: "T-Sign PBES2 Test", password: "1")
+        )
+        let subject = try MobileProvisionParser.validateP12(data: p12Data, password: "1")
+        XCTAssertEqual(subject, "T-Sign PBES2 Test")
+
+        XCTAssertThrowsError(try MobileProvisionParser.validateP12(data: p12Data, password: "wrong-password")) { error in
+            guard case CertImportError.invalidP12PasswordOrFormat = error else {
+                XCTFail("Expected invalidP12PasswordOrFormat, got \(error)")
+                return
+            }
+        }
+    }
+
+    @MainActor
+    func testRealCertZipFromEnvIfProvided() throws {
+        guard let zipPath = ProcessInfo.processInfo.environment["TSIGN_REAL_CERT_ZIP"], !zipPath.isEmpty else {
+            return
+        }
+        let zipURL = URL(fileURLWithPath: zipPath)
+        guard FileManager.default.fileExists(atPath: zipURL.path) else {
+            XCTFail("Missing file at TSIGN_REAL_CERT_ZIP=\(zipPath)")
+            return
+        }
+        let store = WorkspaceStore.shared
+        let record = try MobileProvisionParser.importCertificatePack(from: zipURL, into: store)
+        XCTAssertEqual(record.password, "1")
+        XCTAssertTrue(record.name.contains("Jiangxi Jiameng"), "Unexpected cert name: \(record.name)")
+        store.deleteCertificate(record)
+    }
 }

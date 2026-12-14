@@ -167,6 +167,7 @@ public final class TSignEngine: ObservableObject {
 
         progress = 0.62
         statusText = options.adHocSign ? "Đang ký Ad-Hoc với Zsign..." : "Đang ký bằng chứng chỉ \(certificate?.name ?? "")..."
+        MobileProvisionParser.ensureOpenSSLProvidersLoaded()
 
         let provPath = (!options.adHocSign && certificate != nil) ? store.provisionURL(for: certificate!).path : ""
         let p12Path = (!options.adHocSign && certificate != nil) ? store.p12URL(for: certificate!).path : ""
@@ -221,6 +222,7 @@ public final class TSignEngine: ObservableObject {
     }
 
     public func checkOCSP(for cert: CertificateRecord, store: WorkspaceStore = .shared) async {
+        MobileProvisionParser.ensureOpenSSLProvidersLoaded()
         let p12Path = store.p12URL(for: cert).path
         let provPath = store.provisionURL(for: cert).path
         let pass = cert.password

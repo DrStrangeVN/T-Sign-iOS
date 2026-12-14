@@ -202,10 +202,10 @@ struct ToolsView: View {
                             palette: palette
                         ) {
                             HStack(spacing: 10) {
-                                iconChoiceButton(title: "Obsidian", iconName: nil)
-                                iconChoiceButton(title: "OLED", iconName: "TSignDark")
-                                iconChoiceButton(title: "Porcelain", iconName: "TSignPorcelain")
-                                iconChoiceButton(title: "Cyan", iconName: "TSignCyan")
+                                iconChoiceButton(title: "Ocean", iconName: nil, previewName: "TSignDefault")
+                                iconChoiceButton(title: "Dark", iconName: "TSignDark", previewName: "TSignDark")
+                                iconChoiceButton(title: "Porcelain", iconName: "TSignPorcelain", previewName: "TSignPorcelain")
+                                iconChoiceButton(title: "Cyan", iconName: "TSignCyan", previewName: "TSignCyan")
                             }
                             .padding(12)
                         }
@@ -363,7 +363,7 @@ struct ToolsView: View {
         }
     }
 
-    private func iconChoiceButton(title: String, iconName: String?) -> some View {
+    private func iconChoiceButton(title: String, iconName: String?, previewName: String) -> some View {
         let active = store.activeIconName == iconName
         return Button {
             UIApplication.shared.setAlternateIconName(iconName) { err in
@@ -372,13 +372,39 @@ struct ToolsView: View {
                 }
             }
         } label: {
-            Text(title)
-                .font(.system(size: 12, weight: active ? .bold : .medium))
-                .foregroundStyle(active ? .white : palette.primaryText)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .background(active ? palette.accent : palette.cardSecondary)
-                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            VStack(spacing: 7) {
+                ZStack(alignment: .topTrailing) {
+                    Group {
+                        if let uiImg = UIImage(named: previewName) {
+                            Image(uiImage: uiImg)
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                        } else {
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .fill(palette.accent)
+                        }
+                    }
+                    .frame(width: 46, height: 46)
+                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .shadow(color: Color.black.opacity(0.14), radius: 4, y: 2)
+
+                    if active {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(.white, palette.accent)
+                            .offset(x: 4, y: -4)
+                    }
+                }
+
+                Text(title)
+                    .font(.system(size: 11.5, weight: active ? .bold : .medium))
+                    .foregroundStyle(active ? palette.accent : palette.primaryText)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 9)
+            .background(active ? palette.editPillBg : palette.cardSecondary)
+            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
         }
         .buttonStyle(.plain)
     }

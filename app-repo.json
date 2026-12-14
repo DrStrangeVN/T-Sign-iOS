@@ -17,6 +17,14 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "2.1.1",
+          "date": "2026-12-14",
+          "localizedDescription": "Fix OpenSSL 3.x PBES2/SHA-256 .p12 import (-26275 error), smart pass.txt key-value extraction ('Password: 1'), password visibility toggle, and redesigned 3D frosted-glass AppIcon suite.",
+          "downloadURL": "https://github.com/DrStrangeVN/T-Sign-iOS/releases/download/v2.1.1/T-Sign-2.1.1.ipa",
+          "size": 7667520,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "2.1.0",
           "date": "2026-12-14",
           "localizedDescription": "LCSign-grade 5-tab native iOS layout, UIDocumentPicker cert/.zip/.ksign fixer with auto password fallback, extended UTTypes, and active certificate status cards.",
@@ -44,6 +52,14 @@
     }
   ],
   "news": [
+    {
+      "identifier": "tsign-v211-release",
+      "title": "T-Sign v2.1.1 — Vá lỗi -26275 OpenSSL .p12 & Bộ Icon Kính Mờ 3D",
+      "caption": "Hỗ trợ đầy đủ chứng chỉ .p12 PBES2/AES-256/SHA-256 chuẩn mới bằng OpenSSL 3, tự đọc pass.txt dạng 'Password: ...', nút xem mật khẩu và bộ 4 App Icon kính mờ 3D mới.",
+      "date": "2026-12-14",
+      "url": "https://github.com/DrStrangeVN/T-Sign-iOS/releases/tag/v2.1.1",
+      "appID": "com.tsign.ios"
+    },
     {
       "identifier": "tsign-v21-release",
       "title": "T-Sign v2.1.0 — Giao diện 5 Tab chuẩn iOS & Sửa lỗi Nhập Chứng Chỉ",

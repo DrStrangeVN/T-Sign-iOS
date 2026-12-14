@@ -3,6 +3,7 @@
 import Foundation
 import Security
 import ZIPFoundation
+import OpenSSL
 
 public struct ParsedProvisionProfile: Sendable {
     public let name: String
@@ -23,6 +24,7 @@ public struct DiscoveredCertPack: Sendable {
     public let p12URL: URL
     public let provisionURL: URL
     public let discoveredPassword: String
+    public let passwordCandidates: [String]
 }
 
 public enum CertImportError: LocalizedError {
@@ -49,6 +51,22 @@ public enum CertImportError: LocalizedError {
 }
 
 public enum MobileProvisionParser {
+    private final class OpenSSLProviderHolder {
+        static let shared = OpenSSLProviderHolder()
+        private let defaultProvider: OpaquePointer?
+        private let legacyProvider: OpaquePointer?
+
+        private init() {
+            defaultProvider = OSSL_PROVIDER_load(nil, "default")
+            legacyProvider = OSSL_PROVIDER_load(nil, "legacy")
+        }
+    }
+
+    /// Loads both OpenSSL 3 `default` (PBES2/AES-256/SHA-256) and `legacy` (RC2/3DES) providers once.
+    public static func ensureOpenSSLProvidersLoaded() {
+        _ = OpenSSLProviderHolder.shared
+    }
+
     /// Extracts embedded XML plist from a CMS/DER `.mobileprovision` file.
     public static func parse(data: Data) throws -> ParsedProvisionProfile {
         guard let xmlStart = data.range(of: Data("<?xml".utf8)) ?? data.range(of: Data("<plist".utf8)),
@@ -120,7 +138,58 @@ public enum MobileProvisionParser {
         )
     }
 
+    private static func validateP12WithOpenSSL(data: Data, password: String) -> (subject: String?, parsed: Bool) {
+        ensureOpenSSLProvidersLoaded()
+        guard !data.isEmpty else { return (nil, false) }
+
+        return data.withUnsafeBytes { rawBuffer -> (String?, Bool) in
+            guard let baseAddress = rawBuffer.baseAddress,
+                  let bio = BIO_new_mem_buf(baseAddress, Int32(rawBuffer.count)) else {
+                return (nil, false)
+            }
+            defer { BIO_free(bio) }
+
+            guard let p12 = d2i_PKCS12_bio(bio, nil) else {
+                return (nil, false)
+            }
+            defer { PKCS12_free(p12) }
+
+            var pkey: OpaquePointer?
+            var cert: OpaquePointer?
+            let parseOK = password.withCString { cPassword in
+                PKCS12_parse(p12, cPassword, &pkey, &cert, nil)
+            }
+            defer {
+                if let pkey { EVP_PKEY_free(pkey) }
+                if let cert { X509_free(cert) }
+            }
+
+            guard parseOK == 1, pkey != nil, let x509 = cert else {
+                return (nil, false)
+            }
+
+            if let subjectName = X509_get_subject_name(x509) {
+                var buffer = [CChar](repeating: 0, count: 512)
+                if X509_NAME_get_text_by_NID(subjectName, NID_commonName, &buffer, Int32(buffer.count)) > 0 {
+                    let cn = String(cString: buffer).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !cn.isEmpty { return (cn, true) }
+                }
+                buffer = [CChar](repeating: 0, count: 512)
+                if X509_NAME_get_text_by_NID(subjectName, NID_organizationName, &buffer, Int32(buffer.count)) > 0 {
+                    let org = String(cString: buffer).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !org.isEmpty { return (org, true) }
+                }
+            }
+            return ("Certificate", true)
+        }
+    }
+
     public static func validateP12(data: Data, password: String) throws -> String {
+        let openSSLResult = validateP12WithOpenSSL(data: data, password: password)
+        if openSSLResult.parsed {
+            return openSSLResult.subject ?? "Certificate"
+        }
+
         var items: CFArray?
         let options = [kSecImportExportPassphrase as String: password] as CFDictionary
         let status = SecPKCS12Import(data as CFData, options, &items)
@@ -139,6 +208,34 @@ public enum MobileProvisionParser {
             }
         }
         return "Certificate"
+    }
+
+    /// Extracts likely password candidates from a password text file (handles `Password: 1`, `pw = "123"`, or plain values).
+    public static func extractPasswordCandidates(from rawText: String) -> [String] {
+        var result: [String] = []
+        let quoteSet = CharacterSet(charactersIn: "\"'` ")
+        let lines = rawText.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        for line in lines {
+            if let sepIdx = line.firstIndex(where: { $0 == ":" || $0 == "：" || $0 == "=" }) {
+                let afterSep = String(line[line.index(after: sepIdx)...])
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .trimmingCharacters(in: quoteSet)
+                if !afterSep.isEmpty && !result.contains(afterSep) {
+                    result.append(afterSep)
+                }
+            }
+            let unquoted = line.trimmingCharacters(in: quoteSet)
+            if !unquoted.isEmpty && !result.contains(unquoted) {
+                result.append(unquoted)
+            }
+            if !result.contains(line) {
+                result.append(line)
+            }
+        }
+        return result
     }
 
     /// Scans an extracted folder for `.p12`/`.pfx`, `.mobileprovision`, and password text file.
@@ -171,7 +268,6 @@ public enum MobileProvisionParser {
             throw CertImportError.missingFilesInZipPack
         }
 
-        var discoveredPassword = fallbackPassword ?? ""
         let priorityNames = ["password.txt", "pass.txt", "pw.txt", "cert_password.txt", "mật khẩu.txt"]
         let sortedTextFiles = textFiles.sorted { a, b in
             let aIdx = priorityNames.firstIndex(of: a.lastPathComponent.lowercased()) ?? Int.max
@@ -179,18 +275,25 @@ public enum MobileProvisionParser {
             return aIdx < bIdx
         }
 
-        if let passFile = sortedTextFiles.first,
-           let rawText = try? String(contentsOf: passFile, encoding: .utf8) {
-            let cleaned = rawText
-                .components(separatedBy: .newlines)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .first(where: { !$0.isEmpty })
-            if let cleaned {
-                discoveredPassword = cleaned
+        var candidates: [String] = []
+        for passFile in sortedTextFiles {
+            if let rawText = try? String(contentsOf: passFile, encoding: .utf8) {
+                for pwd in extractPasswordCandidates(from: rawText) where !candidates.contains(pwd) {
+                    candidates.append(pwd)
+                }
             }
         }
+        if let fallbackPassword, !fallbackPassword.isEmpty, !candidates.contains(fallbackPassword) {
+            candidates.append(fallbackPassword)
+        }
 
-        return DiscoveredCertPack(p12URL: foundP12, provisionURL: foundProv, discoveredPassword: discoveredPassword)
+        let discoveredPassword = candidates.first ?? (fallbackPassword ?? "")
+        return DiscoveredCertPack(
+            p12URL: foundP12,
+            provisionURL: foundProv,
+            discoveredPassword: discoveredPassword,
+            passwordCandidates: candidates
+        )
     }
 
     @MainActor
@@ -220,7 +323,7 @@ public enum MobileProvisionParser {
         defer { try? fm.removeItem(at: staging) }
 
         var candidates: [String] = []
-        for candidate in [pack.discoveredPassword, fallbackPassword ?? "", "", "1", "123456", "applep12.com", "applep12"] {
+        for candidate in pack.passwordCandidates + [fallbackPassword ?? "", "", "1", "123456", "applep12.com", "applep12"] {
             if !candidates.contains(candidate) {
                 candidates.append(candidate)
             }
@@ -267,7 +370,23 @@ public enum MobileProvisionParser {
         let p12Data = try Data(contentsOf: p12URL)
         let provData = try Data(contentsOf: provisionURL)
 
-        let p12Subject = try validateP12(data: p12Data, password: password)
+        var effectivePassword = password
+        let p12Subject: String
+        do {
+            p12Subject = try validateP12(data: p12Data, password: password)
+        } catch let certErr as CertImportError {
+            if case .invalidP12PasswordOrFormat = certErr {
+                let trimmed = password.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed != password {
+                    p12Subject = try validateP12(data: p12Data, password: trimmed)
+                    effectivePassword = trimmed
+                } else {
+                    throw certErr
+                }
+            } else {
+                throw certErr
+            }
+        }
         let profile = try parse(data: provData)
 
         let id = UUID()
@@ -291,7 +410,7 @@ public enum MobileProvisionParser {
             provisionedDevices: profile.provisionedDevices,
             p12FileName: p12Name,
             provisionFileName: provName,
-            password: password,
+            password: effectivePassword,
             entitlementsText: profile.entitlementsText,
             entitlementsSummary: profile.entitlementsSummary,
             ocspStatus: profile.expirationDate < Date() ? .expired : .unknown
@@ -306,4 +425,70 @@ public enum MobileProvisionParser {
         AppUpdateManager.shared.scheduleCertExpiryNotification(for: record, lang: store.language)
         return record
     }
+
+    #if DEBUG
+    static func _createPBES2PKCS12ForTesting(commonName: String, password: String) -> Data? {
+        ensureOpenSSLProvidersLoaded()
+        guard let ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nil) else { return nil }
+        defer { EVP_PKEY_CTX_free(ctx) }
+        guard EVP_PKEY_keygen_init(ctx) > 0 else { return nil }
+        var pkeyOpt: OpaquePointer?
+        guard EVP_PKEY_keygen(ctx, &pkeyOpt) > 0, let pkey = pkeyOpt else { return nil }
+        defer { EVP_PKEY_free(pkey) }
+
+        guard let x509 = X509_new() else { return nil }
+        defer { X509_free(x509) }
+
+        X509_set_version(x509, 2)
+        ASN1_INTEGER_set(X509_get_serialNumber(x509), 1)
+        X509_gmtime_adj(X509_getm_notBefore(x509), 0)
+        X509_gmtime_adj(X509_getm_notAfter(x509), 60 * 60 * 24 * 365)
+        X509_set_pubkey(x509, pkey)
+
+        if let name = X509_get_subject_name(x509) {
+            commonName.withCString { cName in
+                _ = cName.withMemoryRebound(to: UInt8.self, capacity: commonName.utf8.count) { uPtr in
+                    X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_UTF8, uPtr, -1, -1, 0)
+                }
+            }
+            X509_set_issuer_name(x509, name)
+        }
+
+        guard X509_sign(x509, pkey, EVP_sha256()) > 0 else { return nil }
+
+        let p12: OpaquePointer? = password.withCString { cPass in
+            commonName.withCString { cFriendly in
+                PKCS12_create(
+                    cPass,
+                    cFriendly,
+                    pkey,
+                    x509,
+                    nil,
+                    NID_aes_256_cbc,
+                    NID_aes_256_cbc,
+                    2048,
+                    1,
+                    0
+                )
+            }
+        }
+        guard let p12 else { return nil }
+        defer { PKCS12_free(p12) }
+
+        _ = password.withCString { cPass in
+            PKCS12_set_mac(p12, cPass, -1, nil, 0, 2048, EVP_sha256())
+        }
+
+        guard let bio = BIO_new(BIO_s_mem()) else { return nil }
+        defer { BIO_free(bio) }
+        guard i2d_PKCS12_bio(bio, p12) == 1 else { return nil }
+
+        let pending = BIO_ctrl(bio, BIO_CTRL_PENDING, 0, nil)
+        guard pending > 0 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: Int(pending))
+        let readCount = BIO_read(bio, &buffer, Int32(pending))
+        guard readCount > 0 else { return nil }
+        return Data(buffer.prefix(Int(readCount)))
+    }
+    #endif
 }

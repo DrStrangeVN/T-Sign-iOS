@@ -17,6 +17,9 @@ packages:
   Zsign:
     url: https://github.com/claration/zsign
     branch: package
+  OpenSSL:
+    url: https://github.com/krzyzanowskim/OpenSSL
+    from: 3.3.3001
   ZIPFoundation:
     url: https://github.com/weichsel/ZIPFoundation
     from: 0.9.19
@@ -35,6 +38,8 @@ targets:
       - path: T-Sign/Resources/DefaultSources.json
       - path: T-Sign/Resources/backloop.p12
       - path: T-Sign/Resources/backloop_domain.txt
+      - path: T-Sign/Resources/TSignDefault@2x.png
+      - path: T-Sign/Resources/TSignDefault@3x.png
       - path: T-Sign/Resources/TSignDark@2x.png
       - path: T-Sign/Resources/TSignDark@3x.png
       - path: T-Sign/Resources/TSignPorcelain@2x.png
@@ -46,8 +51,8 @@ targets:
         INFOPLIST_FILE: T-Sign/Resources/Info.plist
         PRODUCT_BUNDLE_IDENTIFIER: com.tsign.ios
         PRODUCT_NAME: T-Sign
-        MARKETING_VERSION: "2.1.0"
-        CURRENT_PROJECT_VERSION: "3"
+        MARKETING_VERSION: "2.1.1"
+        CURRENT_PROJECT_VERSION: "4"
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGN_IDENTITY: ""
@@ -55,6 +60,8 @@ targets:
     dependencies:
       - package: Zsign
         product: Zsign
+      - package: OpenSSL
+        product: OpenSSL
       - package: ZIPFoundation
         product: ZIPFoundation
 

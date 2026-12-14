@@ -1,10 +1,16 @@
-# T-Sign v2.1.0 — Pro On-Device iOS IPA Signer, Repo Hub & Self-OTA Store
+# T-Sign v2.1.1 — Pro On-Device iOS IPA Signer, Repo Hub & Self-OTA Store
 
 **T-Sign** là ứng dụng ký và cài đặt ứng dụng iOS trực tiếp trên thiết bị (on-device IPA signer & multi-source app store), tổng hợp toàn bộ tính năng mạnh nhất từ **LCSign 1.5**, **Feather**, **KSign**, **ESign** và **AltStore/SideStore** trên nền giao diện **Apple Inset-Grouped & Borderless Porcelain/Midnight** chuẩn iOS, hỗ trợ iOS 17+ và Liquid Glass trên iOS 26.
 
 ---
 
-## Tính năng mới ở v2.1.0 (Hotfix & UI Overhaul)
+## Tính năng mới ở v2.1.1 (P12 OpenSSL 3 Fix & 3D Frosted AppIcon)
+
+- **Vá triệt để lỗi mã `-26275` khi nhập `.p12` / `.zip` mới**: bổ sung xác thực PKCS#12 trực tiếp bằng **OpenSSL 3.x** (`default` + `legacy` provider cùng hoạt động), hỗ trợ hoàn hảo cả file `.p12` dùng PBES2/AES-256-CBC/SHA-256 hiện đại lẫn RC2/3DES truyền thống.
+- **Đọc mật khẩu `pass.txt` thông minh & Hiện/Ẩn mật khẩu**: tự tách mật khẩu từ các định dạng `Password: 1`, `Mật khẩu: ...`, `pw = "..."` bên trong gói `.zip`/`.ksign`, và thêm nút mắt hiện/ẩn mật khẩu trong `ImportCertSheet`.
+- **Bộ 4 App Icon Kính Mờ 3D mới (Ocean · Dark · Porcelain · Cyan)**: thiết kế lại hoàn toàn theo phong cách thủy tinh mờ 3D đa lớp (chiếu sáng 315° với viền specular) hiển thị trực tiếp bản xem trước trong Cài đặt.
+
+## Tính năng ở v2.1.0 (Hotfix Picker & 5-Tab Overhaul)
 
 - **Sửa triệt để lỗi chọn chứng chỉ & file `.zip` trên iPhone/iPad thật**: thay thế `.fileImporter` của SwiftUI bằng `UIDocumentPickerViewController` nguyên bản (`TSignDocumentPicker`), bật `UISupportsDocumentBrowser` và khai báo đầy đủ `UTImportedTypeDeclarations` cho `.p12`, `.pfx`, `.mobileprovision`, `.zip`, `.ksign`, `.esigncert`, `.ipa`, `.tipa`, `.deb`, `.dylib`.
 - **Nhập gói chứng chỉ thông minh**: tự lọc bỏ `__MACOSX`, thử danh sách mật khẩu phổ biến (`""`, `"1"`, `"123456"`, `"applep12.com"`, `"applep12"`) hoặc tự mở `ImportCertSheet` điền sẵn đường dẫn `.p12` + `.mobileprovision` để nhập mật khẩu tuỳ chỉnh, không bao giờ lỗi im lặng.
@@ -46,7 +52,7 @@
 
 ## So sánh nhanh với LCSign / Feather / KSign
 
-| Tính năng | LCSign | Feather | KSign | **T-Sign v2.1.0** |
+| Tính năng | LCSign | Feather | KSign | **T-Sign v2.1.1** |
 |---|:---:|:---:|:---:|:---:|
 | Zsign + OpenSSL On-device Signing | ✓ | ✓ | ✓ | **✓** |
 | Self-OTA Auto-Updater (`app-repo.json` + Releases) | — | — | — | **✓** |
@@ -63,13 +69,13 @@
 
 ## Cài đặt bản `.ipa` lên iPhone / iPad
 
-Tải file `T-Sign-2.1.0.ipa` từ mục [Releases](../../releases/tag/v2.1.0) hoặc thêm repo chính thức vào T-Sign/AltStore/Feather:
+Tải file `T-Sign-2.1.1.ipa` từ mục [Releases](../../releases/tag/v2.1.1) hoặc thêm repo chính thức vào T-Sign/AltStore/Feather:
 `https://raw.githubusercontent.com/DrStrangeVN/T-Sign-iOS/main/app-repo.json`
 
-1. **TrollStore** (Khuyên dùng nếu thiết bị hỗ trợ): mở `T-Sign-2.1.0.ipa` bằng TrollStore để cài đặt vĩnh viễn không cần gia hạn.
+1. **TrollStore** (Khuyên dùng nếu thiết bị hỗ trợ): mở `T-Sign-2.1.1.ipa` bằng TrollStore để cài đặt vĩnh viễn không cần gia hạn.
 2. **Chứng chỉ Apple Developer (`.p12` + `.mobileprovision`)**: ký bằng Sideloadly, Feather, ESign hoặc dịch vụ ký trực tuyến.
 3. **Apple ID miễn phí (7 ngày)**: cài qua **AltStore**, **SideStore** hoặc **Sideloadly** trên macOS/Windows.
-4. **Cập nhật từ T-Sign v1.0.0 / v2.0.0**: vào tab **Cài đặt → Tự cập nhật OTA** để tải và tự ký bản v2.1.0 ngay trên máy.
+4. **Cập nhật từ bản cũ**: vào tab **Cài đặt → Tự cập nhật OTA** để tải và tự ký bản v2.1.1 ngay trên máy.
 
 ---
 
@@ -81,8 +87,8 @@ git clone https://github.com/DrStrangeVN/T-Sign-iOS.git
 cd T-Sign-iOS
 make certs    # Tải chứng chỉ TLS loopback từ backloop.dev
 make project  # Sinh T-Sign.xcodeproj bằng XcodeGen
-make test     # Chạy 12 unit test trên iOS Simulator
-make ipa      # Đóng gói build/T-Sign-2.1.0.ipa
+make test     # Chạy 15 unit test trên iOS Simulator
+make ipa      # Đóng gói build/T-Sign-2.1.1.ipa
 ```
 
 ---

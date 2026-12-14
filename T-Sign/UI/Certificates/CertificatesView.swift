@@ -408,6 +408,7 @@ struct ImportCertSheet: View {
     @State private var p12URL: URL?
     @State private var provURL: URL?
     @State private var password: String = ""
+    @State private var showPassword: Bool = false
     @State private var pickerRequest: DocumentPickerSheetRequest?
     @State private var hintMessage: String?
     @State private var errorMessage: String?
@@ -500,10 +501,31 @@ struct ImportCertSheet: View {
                             title: L10n.t("Mật khẩu P12 (để trống nếu không có)", "P12 Password (leave empty if none)", lang: store.language),
                             palette: palette
                         ) {
-                            SecureField(L10n.t("Nhập mật khẩu file .p12...", "Enter .p12 password...", lang: store.language), text: $password)
+                            HStack(spacing: 10) {
+                                Group {
+                                    if showPassword {
+                                        TextField(L10n.t("Nhập mật khẩu file .p12...", "Enter .p12 password...", lang: store.language), text: $password)
+                                    } else {
+                                        SecureField(L10n.t("Nhập mật khẩu file .p12...", "Enter .p12 password...", lang: store.language), text: $password)
+                                    }
+                                }
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled(true)
                                 .font(.system(size: 15))
                                 .foregroundStyle(palette.primaryText)
-                                .padding(14)
+
+                                Button {
+                                    showPassword.toggle()
+                                } label: {
+                                    Image(systemName: showPassword ? "eye.slash.fill" : "eye.fill")
+                                        .font(.system(size: 14, weight: .medium))
+                                        .foregroundStyle(palette.secondaryText)
+                                        .frame(width: 28, height: 28)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
                         }
 
                         if let errorMessage {
