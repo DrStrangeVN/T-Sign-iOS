@@ -17,6 +17,14 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "2.1.0",
+          "date": "2026-12-14",
+          "localizedDescription": "LCSign-grade 5-tab native iOS layout, UIDocumentPicker cert/.zip/.ksign fixer with auto password fallback, extended UTTypes, and active certificate status cards.",
+          "downloadURL": "https://github.com/DrStrangeVN/T-Sign-iOS/releases/download/v2.1.0/T-Sign-2.1.0.ipa",
+          "size": 4919296,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "2.0.0",
           "date": "2026-12-14",
           "localizedDescription": "Self-OTA Auto-Updater, Web IPA Sniffer, File Manager Pro (Plist/Hex/Unzip), App Update Matcher, News Carousel, Interactive Info.plist & Entitlements Studio, PPQ Protection, .zip Cert Pack Importer, and 17+ live sources.",
@@ -36,6 +44,14 @@
     }
   ],
   "news": [
+    {
+      "identifier": "tsign-v21-release",
+      "title": "T-Sign v2.1.0 — Giao diện 5 Tab chuẩn iOS & Sửa lỗi Nhập Chứng Chỉ",
+      "caption": "Thiết kế lại toàn bộ 5 tab theo phong cách LCSign 1.5, thay UIDocumentPicker nhận đầy đủ .p12/.mobileprovision/.zip/.ksign và tự mở màn hình nhập mật khẩu khi cần.",
+      "date": "2026-12-14",
+      "url": "https://github.com/DrStrangeVN/T-Sign-iOS/releases/tag/v2.1.0",
+      "appID": "com.tsign.ios"
+    },
     {
       "identifier": "tsign-v2-release",
       "title": "T-Sign v2.0.0 — Self-OTA & Pro Suite",

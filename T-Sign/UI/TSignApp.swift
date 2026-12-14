@@ -113,7 +113,7 @@ private struct TSignRootView: View {
             if ext == "ipa" || ext == "tipa" {
                 do {
                     let imported = try ArchiveAndDebTool.importIPA(from: url, into: store)
-                    selectedTab = 1
+                    selectedTab = 0
                     alertMessage = L10n.t("Đã nhập \(imported.displayName) vào Thư viện.", "Imported \(imported.displayName) to Library.", lang: store.language)
                 } catch {
                     alertMessage = error.localizedDescription
@@ -126,23 +126,33 @@ private struct TSignRootView: View {
                 let size = Int64((try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
                 store.tweaks.insert(TweakItem(name: name, fileName: name, kind: ext == "deb" ? .deb : .dylib, fileSize: size), at: 0)
                 store.saveTweaks()
-                selectedTab = 3
+                selectedTab = 4
                 alertMessage = L10n.t("Đã thêm tweak \(name).", "Added tweak \(name).", lang: store.language)
             } else if ext == "zip" || ext == "ksign" || ext == "esigncert" {
+                let localCopy = TSignDocumentPicker.copyToTempSandbox(url, tempDir: store.tempDir)
                 do {
-                    let cert = try MobileProvisionParser.importCertificatePack(from: url, into: store)
-                    selectedTab = 2
+                    let cert = try MobileProvisionParser.importCertificatePack(from: localCopy, into: store)
+                    try? FileManager.default.removeItem(at: localCopy)
+                    selectedTab = 3
                     alertMessage = L10n.t("Đã nhập gói chứng chỉ \(cert.name).", "Imported cert pack \(cert.name).", lang: store.language)
                 } catch {
+                    try? FileManager.default.removeItem(at: localCopy)
+                    selectedTab = 3
                     alertMessage = error.localizedDescription
                 }
+            } else if ext == "p12" || ext == "pfx" || ext == "mobileprovision" {
+                let dest = store.extractedDir.appendingPathComponent(url.lastPathComponent)
+                try? FileManager.default.removeItem(at: dest)
+                try? FileManager.default.copyItem(at: url, to: dest)
+                selectedTab = 3
+                alertMessage = L10n.t("Đã lưu \(url.lastPathComponent). Chạm + trong tab Chứng chỉ để ghép cặp.", "Saved \(url.lastPathComponent). Open Certificates to complete import.", lang: store.language)
             }
             return
         }
 
         guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
         if let sourceParam = comps.queryItems?.first(where: { $0.name == "url" })?.value {
-            selectedTab = 0
+            selectedTab = 1
             Task {
                 let res = await sourceEngine.importSources(rawInput: sourceParam, store: store)
                 if res.added > 0 {

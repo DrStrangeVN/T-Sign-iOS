@@ -10,6 +10,7 @@ struct LibraryView: View {
     @EnvironmentObject var signer: TSignEngine
     @Environment(\.tAppIOSPalette) var palette
 
+    @Binding var selectedTab: Int
     @Binding var pendingOTAItem: LocalIPAItem?
 
     enum Segment: Int, CaseIterable {
@@ -26,7 +27,7 @@ struct LibraryView: View {
 
     @State private var segment: Segment = .unsigned
     @State private var searchText: String = ""
-    @State private var showFileImporter: Bool = false
+    @State private var pickerRequest: DocumentPickerSheetRequest?
     @State private var showURLDownloader: Bool = false
     @State private var showWebBrowser: Bool = false
     @State private var directDownloadURL: String = ""
@@ -36,7 +37,7 @@ struct LibraryView: View {
     @State private var isSelectionMode: Bool = false
     @State private var showBatchSign: Bool = false
     @State private var shareURL: URL?
-    @State private var errorMessage: String?
+    @State private var alertMessage: String?
 
     private var availableUpdatesByBundleID: [String: InstalledAppUpdate] {
         var map: [String: InstalledAppUpdate] = [:]
@@ -65,10 +66,22 @@ struct LibraryView: View {
                 palette.canvas.ignoresSafeArea()
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        headerRow
+                    VStack(alignment: .leading, spacing: 14) {
+                        activeCertificateBanner
 
-                        segmentBar
+                        Picker("", selection: $segment) {
+                            let unsignedCount = store.localIPAs.filter { !$0.isSigned }.count
+                            let signedCount = store.localIPAs.filter { $0.isSigned }.count
+                            let dlCount = downloader.tasks.count
+                            Text(L10n.t("Chưa ký (\(unsignedCount))", "Unsigned (\(unsignedCount))", lang: store.language)).tag(Segment.unsigned)
+                            Text(L10n.t("Đã ký (\(signedCount))", "Signed (\(signedCount))", lang: store.language)).tag(Segment.signed)
+                            Text(L10n.t("Tải về (\(dlCount))", "Queue (\(dlCount))", lang: store.language)).tag(Segment.downloads)
+                        }
+                        .pickerStyle(.segmented)
+                        .onChange(of: segment) { _, _ in
+                            isSelectionMode = false
+                            selectedIDs.removeAll()
+                        }
 
                         if segment == .downloads {
                             downloadsSection
@@ -77,31 +90,64 @@ struct LibraryView: View {
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .padding(.bottom, 22)
+                    .padding(.top, 6)
+                    .padding(.bottom, isSelectionMode && !selectedIDs.isEmpty ? 88 : 28)
                 }
-                .safeAreaInset(edge: .bottom) {
-                    if isSelectionMode && !selectedIDs.isEmpty {
-                        batchActionBar
-                            .padding(.horizontal, 16)
-                            .padding(.top, 6)
-                            .padding(.bottom, 10)
-                    } else {
-                        TAppIOSFloatingSearchContainer(
-                            text: $searchText,
-                            placeholder: L10n.t("Lọc thư viện IPA...", "Filter IPA library...", lang: store.language),
-                            palette: palette
-                        )
+
+                if isSelectionMode && !selectedIDs.isEmpty {
+                    batchActionBar
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 12)
+                }
+            }
+            .navigationTitle(L10n.t("Thư viện", "Library", lang: store.language))
+            .navigationBarTitleDisplayMode(.large)
+            .searchable(
+                text: $searchText,
+                placement: .navigationBarDrawer(displayMode: .automatic),
+                prompt: L10n.t("Tìm IPA, Bundle ID...", "Search IPA, Bundle ID...", lang: store.language)
+            )
+            .toolbar {
+                if segment != .downloads && !filteredIPAs.isEmpty {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(isSelectionMode
+                               ? L10n.t("Xong", "Done", lang: store.language)
+                               : L10n.t("Chọn", "Select", lang: store.language)) {
+                            withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+                                isSelectionMode.toggle()
+                                selectedIDs.removeAll()
+                            }
+                        }
+                    }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { showWebBrowser = true } label: {
+                        Image(systemName: "safari")
+                    }
+                    Menu {
+                        Button {
+                            pickerRequest = DocumentPickerSheetRequest(
+                                allowedTypes: TSignDocumentPicker.allFiles,
+                                allowsMultipleSelection: true
+                            ) { urls in
+                                handleImportedFiles(urls)
+                            }
+                        } label: {
+                            Label(L10n.t("Nhập IPA từ Tệp (Files)", "Import IPA from Files", lang: store.language), systemImage: "folder.badge.plus")
+                        }
+                        Button { showURLDownloader = true } label: {
+                            Label(L10n.t("Tải IPA từ đường dẫn URL", "Download from Direct URL", lang: store.language), systemImage: "link.badge.plus")
+                        }
+                        Button { showWebBrowser = true } label: {
+                            Label(L10n.t("Mở Trình duyệt Bắt IPA", "Open Web IPA Sniffer", lang: store.language), systemImage: "safari.fill")
+                        }
+                    } label: {
+                        Image(systemName: "plus")
                     }
                 }
             }
-            .navigationBarHidden(true)
-            .fileImporter(
-                isPresented: $showFileImporter,
-                allowedContentTypes: [.item],
-                allowsMultipleSelection: true
-            ) { result in
-                handleImportedFiles(result)
+            .sheet(item: $pickerRequest) { req in
+                TSignDocumentPicker(allowedTypes: req.allowedTypes, allowsMultipleSelection: req.allowsMultipleSelection, onPick: req.onPick)
             }
             .alert(L10n.t("Tải IPA từ URL trực tiếp", "Download IPA from URL", lang: store.language), isPresented: $showURLDownloader) {
                 TextField("https://example.com/app.ipa", text: $directDownloadURL)
@@ -143,95 +189,78 @@ struct LibraryView: View {
             )) { wrapper in
                 ActivityShareSheet(items: [wrapper.url])
             }
-            .alert("T-Sign", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            .alert("T-Sign", isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text(errorMessage ?? "")
+                Text(alertMessage ?? "")
             }
         }
     }
 
-    private var headerRow: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(L10n.t("Thư viện", "Library", lang: store.language))
-                    .font(.system(size: 32, weight: .bold))
-                    .foregroundStyle(palette.primaryText)
-                Text(L10n.t("Nhập, nhân bản, ký hàng loạt & cài OTA", "Import, clone, batch sign & OTA install", lang: store.language))
-                    .font(.system(size: 13))
-                    .foregroundStyle(palette.secondaryText)
-            }
-            Spacer()
-
-            Button { showWebBrowser = true } label: {
-                TAppIOSCircleToolbarButton(systemName: "safari.fill", palette: palette)
-            }
-            .buttonStyle(.plain)
-
-            if segment != .downloads && !filteredIPAs.isEmpty {
-                Button {
-                    withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
-                        isSelectionMode.toggle()
-                        selectedIDs.removeAll()
-                    }
-                } label: {
-                    TAppIOSCircleToolbarButton(
-                        systemName: isSelectionMode ? "xmark" : "checklist",
-                        palette: palette,
-                        tint: isSelectionMode ? palette.accent : palette.primaryText
-                    )
-                }
-                .buttonStyle(.plain)
-            }
-
-            Menu {
-                Button { showFileImporter = true } label: {
-                    Label(L10n.t("Nhập IPA từ Tệp (Files)", "Import IPA from Files", lang: store.language), systemImage: "folder.badge.plus")
-                }
-                Button { showURLDownloader = true } label: {
-                    Label(L10n.t("Tải IPA từ đường dẫn URL", "Download from Direct URL", lang: store.language), systemImage: "link.badge.plus")
-                }
-                Button { showWebBrowser = true } label: {
-                    Label(L10n.t("Mở Trình duyệt Bắt IPA", "Open Web IPA Sniffer", lang: store.language), systemImage: "safari.fill")
-                }
-            } label: {
-                TAppIOSCircleToolbarButton(systemName: "plus", palette: palette, tint: palette.accent)
-            }
-        }
-    }
-
-    private var segmentBar: some View {
-        let unsignedCount = store.localIPAs.filter { !$0.isSigned }.count
-        let signedCount = store.localIPAs.filter { $0.isSigned }.count
-        let dlCount = downloader.tasks.count
-
-        return HStack(spacing: 5) {
-            segBtn(.unsigned, L10n.t("Chưa ký", "Unsigned", lang: store.language) + " (\(unsignedCount))")
-            segBtn(.signed, L10n.t("Đã ký", "Signed", lang: store.language) + " (\(signedCount))")
-            segBtn(.downloads, L10n.t("Tải xuống", "Downloads", lang: store.language) + " (\(dlCount))")
-        }
-        .padding(5)
-        .tAppBorderlessCard(palette: palette, cornerRadius: 15)
-    }
-
-    private func segBtn(_ seg: Segment, _ title: String) -> some View {
-        let active = segment == seg
-        return Button {
-            withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
-                segment = seg
-                isSelectionMode = false
-                selectedIDs.removeAll()
-            }
+    private var activeCertificateBanner: some View {
+        Button {
+            selectedTab = 3
         } label: {
-            Text(title)
-                .font(.system(size: 12.5, weight: active ? .bold : .medium).monospacedDigit())
-                .foregroundStyle(active ? .white : palette.secondaryText)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 9)
-                .background(active ? palette.accent : palette.cardSecondary)
-                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            HStack(spacing: 12) {
+                if let cert = store.activeCertificate {
+                    let statusDotColor: Color = {
+                        switch cert.ocspStatus {
+                        case .valid: return palette.success
+                        case .revoked, .expired: return palette.danger
+                        case .error: return palette.warning
+                        case .unknown: return cert.isExpired ? palette.danger : palette.accent
+                        }
+                    }()
+
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(palette.accent.opacity(0.14))
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(palette.accent)
+                    }
+                    .frame(width: 36, height: 36)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Circle().fill(statusDotColor).frame(width: 7, height: 7)
+                            Text(cert.name)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(palette.primaryText)
+                                .lineLimit(1)
+                        }
+                        Text("\(cert.teamName) · \(cert.profileType) · \(cert.daysRemaining) " + L10n.t("ngày", "days", lang: store.language))
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.secondaryText)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    TAppIOSChevronCircle(palette: palette, size: 22)
+                } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(palette.warning.opacity(0.14))
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(palette.warning)
+                    }
+                    .frame(width: 36, height: 36)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L10n.t("Chưa có chứng chỉ ký", "No Active Signing Certificate", lang: store.language))
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(palette.primaryText)
+                        Text(L10n.t("Ký mặc định Ad-Hoc · Chạm để nhập .p12 / .zip", "Using Ad-Hoc mode · Tap to import .p12 / .zip", lang: store.language))
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                    Spacer()
+                    TAppIOSChevronCircle(palette: palette, size: 22)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .tAppBorderlessCard(palette: palette, cornerRadius: 16)
         }
         .buttonStyle(.plain)
     }
@@ -239,13 +268,13 @@ struct LibraryView: View {
     private var ipaListSection: some View {
         Group {
             if filteredIPAs.isEmpty {
-                VStack(spacing: 10) {
+                VStack(spacing: 12) {
                     Image(systemName: segment == .signed ? "checkmark.seal" : "shippingbox")
-                        .font(.system(size: 30, weight: .medium))
+                        .font(.system(size: 32, weight: .medium))
                         .foregroundStyle(palette.secondaryText)
                     Text(segment == .signed
                          ? L10n.t("Chưa có ứng dụng nào được ký", "No signed apps yet", lang: store.language)
-                         : L10n.t("Chưa có file IPA. Chạm + để nhập hoặc tải từ tab Khám phá.", "No IPAs yet. Tap + to import or download from Discover.", lang: store.language))
+                         : L10n.t("Chưa có file IPA. Chạm + để nhập từ Tệp hoặc tải từ Kho nguồn.", "No IPAs yet. Tap + to import or download from Sources.", lang: store.language))
                         .font(.system(size: 13.5))
                         .foregroundStyle(palette.secondaryText)
                         .multilineTextAlignment(.center)
@@ -253,17 +282,18 @@ struct LibraryView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 44)
                 .padding(.horizontal, 20)
-                .tAppBorderlessCard(palette: palette)
+                .tAppBorderlessCard(palette: palette, cornerRadius: 16)
             } else {
-                LazyVStack(spacing: 10) {
-                    ForEach(filteredIPAs) { item in
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(filteredIPAs.enumerated()), id: \.element.id) { idx, item in
                         let appUpdate = availableUpdatesByBundleID[item.bundleIdentifier.lowercased()]
-                        LocalIPACard(
+                        LocalIPARow(
                             item: item,
                             updateAvailableVersion: appUpdate?.latestVersion,
                             language: store.language,
                             isSelectionMode: isSelectionMode,
                             isSelected: selectedIDs.contains(item.id),
+                            showDivider: idx < filteredIPAs.count - 1,
                             onToggleSelect: {
                                 if selectedIDs.contains(item.id) { selectedIDs.remove(item.id) }
                                 else { selectedIDs.insert(item.id) }
@@ -277,6 +307,7 @@ struct LibraryView: View {
                         )
                     }
                 }
+                .tAppBorderlessCard(palette: palette, cornerRadius: 16)
             }
         }
     }
@@ -304,7 +335,7 @@ struct LibraryView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 44)
-                .tAppBorderlessCard(palette: palette)
+                .tAppBorderlessCard(palette: palette, cornerRadius: 16)
             } else {
                 VStack(spacing: 10) {
                     HStack {
@@ -315,48 +346,54 @@ struct LibraryView: View {
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(palette.accent)
                     }
-                    ForEach(downloader.tasks) { task in
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 12) {
-                                AsyncAppIconView(urlString: task.iconURL, localURL: nil, fallbackName: task.title, size: 42, cornerRadius: 10)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(task.title)
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(palette.primaryText)
-                                    Text(task.errorMessage ?? task.formattedProgress)
-                                        .font(.system(size: 12).monospacedDigit())
-                                        .foregroundStyle(task.state == .failed ? palette.danger : palette.secondaryText)
-                                }
-                                Spacer()
-                                if task.state == .downloading {
-                                    Text(task.formattedSpeed)
-                                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                                        .foregroundStyle(palette.accent)
-                                    Button { downloader.pause(id: task.id) } label: {
-                                        Image(systemName: "pause.circle.fill").font(.system(size: 22)).foregroundStyle(palette.secondaryText)
+                    VStack(spacing: 0) {
+                        ForEach(Array(downloader.tasks.enumerated()), id: \.element.id) { idx, task in
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 12) {
+                                    AsyncAppIconView(urlString: task.iconURL, localURL: nil, fallbackName: task.title, size: 42, cornerRadius: 10)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(task.title)
+                                            .font(.system(size: 15, weight: .semibold))
+                                            .foregroundStyle(palette.primaryText)
+                                        Text(task.errorMessage ?? task.formattedProgress)
+                                            .font(.system(size: 12).monospacedDigit())
+                                            .foregroundStyle(task.state == .failed ? palette.danger : palette.secondaryText)
+                                    }
+                                    Spacer()
+                                    if task.state == .downloading {
+                                        Text(task.formattedSpeed)
+                                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                            .foregroundStyle(palette.accent)
+                                        Button { downloader.pause(id: task.id) } label: {
+                                            Image(systemName: "pause.circle.fill").font(.system(size: 22)).foregroundStyle(palette.secondaryText)
+                                        }
+                                        .buttonStyle(.plain)
+                                    } else if task.state == .paused {
+                                        Button { downloader.resume(id: task.id) } label: {
+                                            Image(systemName: "play.circle.fill").font(.system(size: 22)).foregroundStyle(palette.accent)
+                                        }
+                                        .buttonStyle(.plain)
+                                    } else if task.state == .completed {
+                                        Image(systemName: "checkmark.circle.fill").foregroundStyle(palette.success)
+                                    }
+                                    Button { downloader.cancel(id: task.id) } label: {
+                                        Image(systemName: "xmark.circle.fill").font(.system(size: 20)).foregroundStyle(palette.secondaryText)
                                     }
                                     .buttonStyle(.plain)
-                                } else if task.state == .paused {
-                                    Button { downloader.resume(id: task.id) } label: {
-                                        Image(systemName: "play.circle.fill").font(.system(size: 22)).foregroundStyle(palette.accent)
-                                    }
-                                    .buttonStyle(.plain)
-                                } else if task.state == .completed {
-                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(palette.success)
                                 }
-                                Button { downloader.cancel(id: task.id) } label: {
-                                    Image(systemName: "xmark.circle.fill").font(.system(size: 20)).foregroundStyle(palette.secondaryText)
+                                if task.state == .downloading || task.state == .paused {
+                                    ProgressView(value: task.progress)
+                                        .tint(palette.accent)
                                 }
-                                .buttonStyle(.plain)
                             }
-                            if task.state == .downloading || task.state == .paused {
-                                ProgressView(value: task.progress)
-                                    .tint(palette.accent)
+                            .padding(14)
+
+                            if idx < downloader.tasks.count - 1 {
+                                Rectangle().fill(palette.divider).frame(height: 0.5).padding(.leading, 68)
                             }
                         }
-                        .padding(14)
-                        .tAppBorderlessCard(palette: palette)
                     }
+                    .tAppBorderlessCard(palette: palette, cornerRadius: 16)
                 }
             }
         }
@@ -381,36 +418,37 @@ struct LibraryView: View {
         .buttonStyle(.plain)
     }
 
-    private func handleImportedFiles(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
-            for url in urls {
-                let accessed = url.startAccessingSecurityScopedResource()
-                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                let ext = url.pathExtension.lowercased()
-                if ext == "ipa" || ext == "tipa" || ext == "zip" {
-                    do {
-                        _ = try ArchiveAndDebTool.importIPA(from: url, into: store)
-                        segment = .unsigned
-                    } catch {
-                        errorMessage = error.localizedDescription
+    private func handleImportedFiles(_ urls: [URL]) {
+        for url in urls {
+            let localCopy = TSignDocumentPicker.copyToTempSandbox(url, tempDir: store.tempDir)
+            defer { try? FileManager.default.removeItem(at: localCopy) }
+            let ext = localCopy.pathExtension.lowercased()
+            if ext == "ipa" || ext == "tipa" || ext == "zip" {
+                do {
+                    _ = try ArchiveAndDebTool.importIPA(from: localCopy, into: store)
+                    segment = .unsigned
+                } catch {
+                    if ext == "zip", let cert = try? MobileProvisionParser.importCertificatePack(from: localCopy, into: store) {
+                        selectedTab = 3
+                        alertMessage = L10n.t("Đây là gói chứng chỉ — đã nhập \(cert.name) vào tab Chứng chỉ.", "Detected cert pack — imported \(cert.name).", lang: store.language)
+                    } else {
+                        alertMessage = error.localizedDescription
                     }
-                } else {
-                    errorMessage = L10n.t("Định dạng chưa hỗ trợ: .\(ext)", "Unsupported file: .\(ext)", lang: store.language)
                 }
+            } else {
+                alertMessage = L10n.t("Định dạng chưa hỗ trợ: .\(ext)", "Unsupported file: .\(ext)", lang: store.language)
             }
-        case .failure(let err):
-            errorMessage = err.localizedDescription
         }
     }
 }
 
-private struct LocalIPACard: View {
+private struct LocalIPARow: View {
     let item: LocalIPAItem
     let updateAvailableVersion: String?
     let language: AppLanguage
     let isSelectionMode: Bool
     let isSelected: Bool
+    let showDivider: Bool
     let onToggleSelect: () -> Void
     let onSign: () -> Void
     let onClone: () -> Void
@@ -423,111 +461,120 @@ private struct LocalIPACard: View {
     @Environment(\.tAppIOSPalette) var palette
 
     var body: some View {
-        HStack(spacing: 12) {
-            if isSelectionMode {
-                Button(action: onToggleSelect) {
-                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 22))
-                        .foregroundStyle(isSelected ? palette.accent : palette.secondaryText)
-                }
-                .buttonStyle(.plain)
-            }
-
-            AsyncAppIconView(
-                urlString: nil,
-                localURL: store.iconURL(for: item),
-                fallbackName: item.displayName,
-                size: 50,
-                cornerRadius: 13
-            )
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(item.displayName)
-                        .font(.system(size: 15.5, weight: .semibold))
-                        .foregroundStyle(palette.primaryText)
-                        .lineLimit(1)
-
-                    if let newVer = updateAvailableVersion {
-                        Text("-> v\(newVer)")
-                            .font(.system(size: 10, weight: .bold).monospacedDigit())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(palette.accent))
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                if isSelectionMode {
+                    Button(action: onToggleSelect) {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 22))
+                            .foregroundStyle(isSelected ? palette.accent : palette.secondaryText)
                     }
+                    .buttonStyle(.plain)
                 }
 
-                Text(item.bundleIdentifier)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(palette.secondaryText)
-                    .lineLimit(1)
+                AsyncAppIconView(
+                    urlString: nil,
+                    localURL: store.iconURL(for: item),
+                    fallbackName: item.displayName,
+                    size: 46,
+                    cornerRadius: 11
+                )
 
-                HStack(spacing: 8) {
-                    Text("v\(item.version)")
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
-                        .foregroundStyle(palette.accent)
-                    Text(item.formattedSize)
-                        .font(.system(size: 11).monospacedDigit())
-                        .foregroundStyle(palette.secondaryText)
-                    if let certName = item.signedWithCertName {
-                        Text(certName)
-                            .font(.system(size: 11))
-                            .foregroundStyle(palette.success)
+                VStack(alignment: .leading, spacing: 2.5) {
+                    HStack(spacing: 6) {
+                        Text(item.displayName)
+                            .font(.system(size: 15.5, weight: .semibold))
+                            .foregroundStyle(palette.primaryText)
                             .lineLimit(1)
-                    }
-                }
-            }
 
-            Spacer(minLength: 6)
-
-            if !isSelectionMode {
-                Button(action: item.isSigned ? onInstall : onSign) {
-                    Text(item.isSigned ? L10n.t("Cài đặt", "Install", lang: language) : L10n.t("Ký", "Sign", lang: language))
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(palette.accent)
-                        .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-
-                Menu {
-                    Button(action: onSign) {
-                        Label(L10n.t("Ký lại / Tuỳ chỉnh", "Re-sign / Customize", lang: language), systemImage: "signature")
-                    }
-                    Button(action: onClone) {
-                        Label(L10n.t("Nhân bản ứng dụng (Clone + Badge)", "Clone App (New ID + Badge)", lang: language), systemImage: "doc.on.doc")
-                    }
-                    if item.isSigned {
-                        Button(action: onInstall) {
-                            Label(L10n.t("Cài đặt OTA", "Install via OTA", lang: language), systemImage: "arrow.down.app")
+                        if let newVer = updateAvailableVersion {
+                            Text("-> v\(newVer)")
+                                .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(palette.accent))
                         }
                     }
-                    Button(action: onInspect) {
-                        Label(L10n.t("Kiểm tra Mach-O & Chi tiết", "Inspect Mach-O & Info", lang: language), systemImage: "magnifyingglass")
-                    }
-                    Button(action: onShare) {
-                        Label(L10n.t("Xuất file .ipa", "Export .ipa", lang: language), systemImage: "square.and.arrow.up")
-                    }
-                    Divider()
-                    Button(role: .destructive, action: onDelete) {
-                        Label(L10n.t("Xoá IPA", "Delete IPA", lang: language), systemImage: "trash")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle.fill")
-                        .font(.system(size: 22))
+
+                    Text(item.bundleIdentifier)
+                        .font(.system(size: 11.5, design: .monospaced))
                         .foregroundStyle(palette.secondaryText)
+                        .lineLimit(1)
+
+                    HStack(spacing: 8) {
+                        Text("v\(item.version)")
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .foregroundStyle(palette.accent)
+                        Text(item.formattedSize)
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundStyle(palette.secondaryText)
+                        if let certName = item.signedWithCertName {
+                            Text(certName)
+                                .font(.system(size: 11))
+                                .foregroundStyle(palette.success)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+
+                Spacer(minLength: 6)
+
+                if !isSelectionMode {
+                    Button(action: item.isSigned ? onInstall : onSign) {
+                        Text(item.isSigned ? L10n.t("Cài đặt", "Install", lang: language) : L10n.t("Ký", "Sign", lang: language))
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(palette.accent)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Menu {
+                        Button(action: onSign) {
+                            Label(L10n.t("Ký lại / Tuỳ chỉnh", "Re-sign / Customize", lang: language), systemImage: "signature")
+                        }
+                        Button(action: onClone) {
+                            Label(L10n.t("Nhân bản ứng dụng (Clone + Badge)", "Clone App (New ID + Badge)", lang: language), systemImage: "doc.on.doc")
+                        }
+                        if item.isSigned {
+                            Button(action: onInstall) {
+                                Label(L10n.t("Cài đặt OTA", "Install via OTA", lang: language), systemImage: "arrow.down.app")
+                            }
+                        }
+                        Button(action: onInspect) {
+                            Label(L10n.t("Kiểm tra Mach-O & Chi tiết", "Inspect Mach-O & Info", lang: language), systemImage: "magnifyingglass")
+                        }
+                        Button(action: onShare) {
+                            Label(L10n.t("Xuất file .ipa", "Export .ipa", lang: language), systemImage: "square.and.arrow.up")
+                        }
+                        Divider()
+                        Button(role: .destructive, action: onDelete) {
+                            Label(L10n.t("Xoá IPA", "Delete IPA", lang: language), systemImage: "trash")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 20))
+                            .foregroundStyle(palette.secondaryText)
+                    }
                 }
             }
-        }
-        .padding(13)
-        .tAppBorderlessCard(palette: palette)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if isSelectionMode { onToggleSelect() }
-            else { onInspect() }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if isSelectionMode { onToggleSelect() }
+                else { onInspect() }
+            }
+
+            if showDivider {
+                Rectangle()
+                    .fill(palette.divider)
+                    .frame(height: 0.5)
+                    .padding(.leading, 72)
+            }
         }
     }
 }

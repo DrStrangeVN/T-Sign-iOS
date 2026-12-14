@@ -15,31 +15,37 @@ struct MainTabView: View {
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            SourcesView(selectedTab: $selectedTab, pendingOTAItem: $pendingOTAItem)
-                .tabItem {
-                    Label(L10n.t("Khám phá", "Discover", lang: store.language), systemImage: "square.grid.2x2.fill")
-                }
-                .tag(0)
-
-            LibraryView(pendingOTAItem: $pendingOTAItem)
+            LibraryView(selectedTab: $selectedTab, pendingOTAItem: $pendingOTAItem)
                 .tabItem {
                     Label(L10n.t("Thư viện", "Library", lang: store.language), systemImage: "shippingbox.fill")
                 }
                 .badge(sourceEngine.availableAppUpdates(for: store.localIPAs).count)
+                .tag(0)
+
+            SourcesView(selectedTab: $selectedTab, pendingOTAItem: $pendingOTAItem)
+                .tabItem {
+                    Label(L10n.t("Kho nguồn", "Sources", lang: store.language), systemImage: "square.stack.3d.up.fill")
+                }
                 .tag(1)
 
-            CertificatesView()
+            FileManagerProView(isEmbeddedInTab: true)
                 .tabItem {
-                    Label(L10n.t("Chứng chỉ", "Certs", lang: store.language), systemImage: "checkmark.seal.fill")
+                    Label(L10n.t("Tệp", "Files", lang: store.language), systemImage: "folder.fill")
                 }
                 .tag(2)
 
+            CertificatesView()
+                .tabItem {
+                    Label(L10n.t("Chứng chỉ", "Certificates", lang: store.language), systemImage: "checkmark.seal.fill")
+                }
+                .tag(3)
+
             ToolsView()
                 .tabItem {
-                    Label(L10n.t("Công cụ", "Tools", lang: store.language), systemImage: "wrench.and.screwdriver.fill")
+                    Label(L10n.t("Cài đặt", "Settings", lang: store.language), systemImage: "gearshape.fill")
                 }
                 .badge(updater.availableUpdate != nil ? "1" : nil)
-                .tag(3)
+                .tag(4)
         }
         .task {
             if sourceEngine.apps.isEmpty {

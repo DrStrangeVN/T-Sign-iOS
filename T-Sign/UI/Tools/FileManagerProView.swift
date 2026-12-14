@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 import ZIPFoundation
 
 struct FileManagerProView: View {
+    var isEmbeddedInTab: Bool = false
+
     @EnvironmentObject var store: WorkspaceStore
     @Environment(\.tAppIOSPalette) var palette
     @Environment(\.dismiss) var dismiss
@@ -20,11 +22,14 @@ struct FileManagerProView: View {
     @State private var newFolderName: String = ""
     @State private var renameTarget: URL?
     @State private var renameText: String = ""
-    @State private var showImporter: Bool = false
+    @State private var pickerRequest: DocumentPickerSheetRequest?
     @State private var shareURL: URL?
     @State private var alertMessage: String?
 
     private var activeDir: URL { currentDir ?? store.rootDir }
+    private var isAtRoot: Bool {
+        activeDir.standardizedFileURL == store.rootDir.standardizedFileURL
+    }
 
     private var filteredEntries: [URL] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -34,11 +39,11 @@ struct FileManagerProView: View {
 
     var body: some View {
         NavigationStack {
-            ZStack(alignment: .bottom) {
+            ZStack {
                 palette.canvas.ignoresSafeArea()
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 12) {
                         breadcrumbStrip
 
                         if filteredEntries.isEmpty {
@@ -52,37 +57,40 @@ struct FileManagerProView: View {
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 44)
-                            .tAppBorderlessCard(palette: palette)
+                            .tAppBorderlessCard(palette: palette, cornerRadius: 16)
                         } else {
                             VStack(spacing: 0) {
                                 ForEach(Array(filteredEntries.enumerated()), id: \.element) { idx, url in
                                     fileRow(url: url, showDivider: idx < filteredEntries.count - 1)
                                 }
                             }
-                            .tAppBorderlessCard(palette: palette)
+                            .tAppBorderlessCard(palette: palette, cornerRadius: 16)
                         }
                     }
-                    .padding(16)
-                    .padding(.bottom, 74)
-                }
-                .safeAreaInset(edge: .bottom) {
-                    TAppIOSFloatingSearchContainer(
-                        text: $searchText,
-                        placeholder: L10n.t("Lọc tên tệp hoặc thư mục...", "Filter files & folders...", lang: store.language),
-                        palette: palette
-                    )
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 28)
                 }
             }
-            .navigationTitle(activeDir.lastPathComponent)
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(isAtRoot
+                             ? (isEmbeddedInTab ? L10n.t("Tệp", "Files", lang: store.language) : "Workspace")
+                             : activeDir.lastPathComponent)
+            .navigationBarTitleDisplayMode(isEmbeddedInTab && isAtRoot ? .large : .inline)
+            .searchable(
+                text: $searchText,
+                placement: .navigationBarDrawer(displayMode: .automatic),
+                prompt: L10n.t("Lọc tên tệp hoặc thư mục...", "Filter files & folders...", lang: store.language)
+            )
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    if activeDir.standardizedFileURL != store.rootDir.standardizedFileURL {
-                        Button(L10n.t("Quay lại", "Back", lang: store.language)) {
+                    if !isAtRoot {
+                        Button {
                             currentDir = activeDir.deletingLastPathComponent()
                             reload()
+                        } label: {
+                            Label(L10n.t("Quay lại", "Back", lang: store.language), systemImage: "chevron.left")
                         }
-                    } else {
+                    } else if !isEmbeddedInTab {
                         Button(L10n.t("Đóng", "Close", lang: store.language)) { dismiss() }
                     }
                 }
@@ -94,7 +102,18 @@ struct FileManagerProView: View {
                             Label(L10n.t("Tạo thư mục mới", "New Folder", lang: store.language), systemImage: "folder.badge.plus")
                         }
                         Button {
-                            showImporter = true
+                            pickerRequest = DocumentPickerSheetRequest(
+                                allowedTypes: TSignDocumentPicker.allFiles,
+                                allowsMultipleSelection: true
+                            ) { urls in
+                                for src in urls {
+                                    let tempCopy = TSignDocumentPicker.copyToTempSandbox(src, tempDir: store.tempDir)
+                                    let dest = activeDir.appendingPathComponent(src.lastPathComponent)
+                                    try? FileManager.default.removeItem(at: dest)
+                                    try? FileManager.default.moveItem(at: tempCopy, to: dest)
+                                }
+                                reload()
+                            }
                         } label: {
                             Label(L10n.t("Nhập tệp vào đây", "Import Files Here", lang: store.language), systemImage: "square.and.arrow.down")
                         }
@@ -104,23 +123,13 @@ struct FileManagerProView: View {
                             Label(L10n.t("Nén thư mục hiện tại (.zip)", "Zip Current Folder", lang: store.language), systemImage: "archivebox")
                         }
                     } label: {
-                        Image(systemName: "plus.circle.fill")
-                            .foregroundStyle(palette.accent)
+                        Image(systemName: "plus")
                     }
                 }
             }
             .onAppear { reload() }
-            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { res in
-                if case .success(let urls) = res {
-                    for src in urls {
-                        let accessed = src.startAccessingSecurityScopedResource()
-                        defer { if accessed { src.stopAccessingSecurityScopedResource() } }
-                        let dest = activeDir.appendingPathComponent(src.lastPathComponent)
-                        try? FileManager.default.removeItem(at: dest)
-                        try? FileManager.default.copyItem(at: src, to: dest)
-                    }
-                    reload()
-                }
+            .sheet(item: $pickerRequest) { req in
+                TSignDocumentPicker(allowedTypes: req.allowedTypes, allowsMultipleSelection: req.allowsMultipleSelection, onPick: req.onPick)
             }
             .alert(L10n.t("Tạo thư mục mới", "New Folder", lang: store.language), isPresented: $showCreateFolder) {
                 TextField(L10n.t("Tên thư mục", "Folder name", lang: store.language), text: $newFolderName)
@@ -212,7 +221,7 @@ struct FileManagerProView: View {
                     reload()
                 } else if ["plist", "json", "txt", "xml", "entitlements", "log", "strings", "md", "yaml", "yml"].contains(ext) {
                     plistTarget = url
-                } else if ["zip", "ipa", "tipa", "ksign"].contains(ext) {
+                } else if ["zip", "ipa", "tipa", "ksign", "esigncert"].contains(ext) {
                     unzipFile(url)
                 } else {
                     hexTarget = url
@@ -263,9 +272,21 @@ struct FileManagerProView: View {
                     Button { quickLookTarget = url } label: {
                         Label(L10n.t("Xem trước (QuickLook)", "QuickLook Preview", lang: store.language), systemImage: "eye")
                     }
-                    if ["zip", "ipa", "tipa", "ksign", "deb"].contains(ext) {
+                    if ["zip", "ipa", "tipa", "ksign", "esigncert", "deb"].contains(ext) {
                         Button { unzipFile(url) } label: {
                             Label(L10n.t("Giải nén tại đây", "Extract Archive", lang: store.language), systemImage: "arrow.up.bin")
+                        }
+                    }
+                    if ["zip", "ksign", "esigncert"].contains(ext) {
+                        Button {
+                            do {
+                                let cert = try MobileProvisionParser.importCertificatePack(from: url, into: store)
+                                alertMessage = L10n.t("Đã nhập gói chứng chỉ \(cert.name).", "Imported certificate pack \(cert.name).", lang: store.language)
+                            } catch {
+                                alertMessage = error.localizedDescription
+                            }
+                        } label: {
+                            Label(L10n.t("Nhập làm Chứng chỉ (.p12)", "Import as Certificate Pack", lang: store.language), systemImage: "checkmark.seal")
                         }
                     }
                     if ext == "ipa" || ext == "tipa" {
@@ -323,7 +344,7 @@ struct FileManagerProView: View {
             }
 
             if showDivider {
-                Rectangle().fill(palette.divider).frame(height: 0.67).padding(.leading, 48)
+                Rectangle().fill(palette.divider).frame(height: 0.5).padding(.leading, 48)
             }
         }
     }
@@ -334,8 +355,8 @@ struct FileManagerProView: View {
         case "ipa", "tipa": return "shippingbox.fill"
         case "plist", "json", "xml", "entitlements": return "curlybraces"
         case "dylib", "deb", "framework": return "puzzlepiece.extension.fill"
-        case "p12", "mobileprovision": return "key.fill"
-        case "zip", "ksign": return "archivebox.fill"
+        case "p12", "pfx", "mobileprovision": return "key.fill"
+        case "zip", "ksign", "esigncert": return "archivebox.fill"
         default: return "doc.fill"
         }
     }

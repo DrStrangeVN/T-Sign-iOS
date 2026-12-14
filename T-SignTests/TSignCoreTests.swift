@@ -2,6 +2,7 @@
 
 import Foundation
 import Security
+import UniformTypeIdentifiers
 import XCTest
 @testable import T_Sign
 
@@ -318,5 +319,57 @@ final class TSignCoreTests: XCTestCase {
         XCTAssertEqual(discovered.p12URL.lastPathComponent, "dev.p12")
         XCTAssertEqual(discovered.provisionURL.lastPathComponent, "dev.mobileprovision")
         XCTAssertEqual(discovered.discoveredPassword, "secret-pass-123")
+    }
+
+    func testDocumentPickerAllowedTypesCoversCertsAndArchives() {
+        let certTypes = TSignDocumentPicker.certificateFiles
+        XCTAssertTrue(certTypes.contains(.item))
+        XCTAssertTrue(certTypes.contains(.data))
+        XCTAssertTrue(certTypes.contains(.zip))
+        XCTAssertTrue(certTypes.contains(.pkcs12))
+        if let p12Type = UTType(filenameExtension: "p12") {
+            XCTAssertTrue(certTypes.contains(p12Type))
+        }
+        if let provType = UTType(filenameExtension: "mobileprovision") {
+            XCTAssertTrue(certTypes.contains(provType))
+        }
+        if let ksignType = UTType(filenameExtension: "ksign") {
+            XCTAssertTrue(certTypes.contains(ksignType))
+        }
+
+        let allTypes = TSignDocumentPicker.allFiles
+        if let ipaType = UTType(filenameExtension: "ipa") {
+            XCTAssertTrue(allTypes.contains(ipaType))
+        }
+        if let debType = UTType(filenameExtension: "deb") {
+            XCTAssertTrue(allTypes.contains(debType))
+        }
+    }
+
+    @MainActor
+    func testExtractCertPackToStagingIgnoresMacOSXAndFindsNestedCert() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("tsign-zipcert-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let packSource = tmp.appendingPathComponent("CertBundle", isDirectory: true)
+        let macosxDir = packSource.appendingPathComponent("__MACOSX/CertBundle", isDirectory: true)
+        let nestedDir = packSource.appendingPathComponent("Nested/Certs", isDirectory: true)
+        try FileManager.default.createDirectory(at: macosxDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+
+        try Data([0x00]).write(to: macosxDir.appendingPathComponent("._real.p12"))
+        try Data([0x30, 0x82]).write(to: nestedDir.appendingPathComponent("real.p12"))
+        try Data("CMS".utf8).write(to: nestedDir.appendingPathComponent("real.mobileprovision"))
+        try "pass123".write(to: nestedDir.appendingPathComponent("pass.txt"), atomically: true, encoding: .utf8)
+
+        let zipURL = tmp.appendingPathComponent("certpack.zip")
+        try ArchiveAndDebTool.compressDirectory(packSource, to: zipURL, level: .fast, shouldKeepParent: true)
+
+        let extracted = try MobileProvisionParser.extractCertificatePackToStaging(from: zipURL, into: WorkspaceStore.shared)
+        defer { try? FileManager.default.removeItem(at: extracted.stagingDir) }
+        XCTAssertEqual(extracted.pack.p12URL.lastPathComponent, "real.p12")
+        XCTAssertEqual(extracted.pack.provisionURL.lastPathComponent, "real.mobileprovision")
+        XCTAssertEqual(extracted.pack.discoveredPassword, "pass123")
     }
 }

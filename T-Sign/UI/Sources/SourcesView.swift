@@ -22,10 +22,10 @@ enum DiscoverCategory: String, CaseIterable, Identifiable {
         case (.emulators, .en): return "Emulators"
         case (.utilities, .vi): return "Tiện ích"
         case (.utilities, .en): return "Utilities"
-        case (.developer, .vi): return "Công cụ Dev"
+        case (.developer, .vi): return "Dev"
         case (.developer, .en): return "Developer"
         case (.social, .vi): return "Giải trí"
-        case (.social, .en): return "Social & Media"
+        case (.social, .en): return "Media"
         }
     }
 }
@@ -73,6 +73,18 @@ struct SourcesView: View {
 
     private var appUpdatesAvailable: [InstalledAppUpdate] {
         sourceEngine.availableAppUpdates(for: store.localIPAs)
+    }
+
+    private var enabledSources: [RepoSource] {
+        store.sources.filter(\.isEnabled)
+    }
+
+    private var selectedSourceName: String {
+        if selectedSourceFilter == "ALL" {
+            return L10n.t("Tất cả nguồn", "All Sources", lang: store.language)
+        }
+        return enabledSources.first(where: { $0.url == selectedSourceFilter })?.name
+            ?? L10n.t("Nguồn", "Source", lang: store.language)
     }
 
     private var filteredApps: [StoreApp] {
@@ -129,19 +141,13 @@ struct SourcesView: View {
         }
     }
 
-    private var activeDownloadsCount: Int {
-        downloader.tasks.filter { $0.state == .downloading || $0.state == .queued }.count
-    }
-
     var body: some View {
         NavigationStack {
-            ZStack(alignment: .bottom) {
+            ZStack {
                 palette.canvas.ignoresSafeArea()
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        headerRow
-
+                    VStack(alignment: .leading, spacing: 14) {
                         if let update = updater.availableUpdate {
                             AppUpdateBanner(
                                 update: update,
@@ -150,19 +156,15 @@ struct SourcesView: View {
                             )
                         }
 
-                        bentoMetricsRow
-
                         if !appUpdatesAvailable.isEmpty {
                             installedAppUpdatesSection
                         }
 
+                        compactControlBar
+
                         if !sourceEngine.news.isEmpty && searchText.isEmpty {
                             newsCarouselSection
                         }
-
-                        categoryChipsStrip
-
-                        sourceFilterStrip
 
                         if let statusBanner {
                             HStack(spacing: 10) {
@@ -172,6 +174,13 @@ struct SourcesView: View {
                                     .font(.system(size: 13, weight: .medium))
                                     .foregroundStyle(palette.primaryText)
                                 Spacer()
+                                Button {
+                                    selectedTab = 0
+                                } label: {
+                                    Text(L10n.t("Xem", "Open", lang: store.language))
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundStyle(palette.accent)
+                                }
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
@@ -181,21 +190,44 @@ struct SourcesView: View {
                         appsListSection
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .padding(.bottom, 22)
+                    .padding(.top, 4)
+                    .padding(.bottom, 28)
                 }
                 .refreshable {
                     await sourceEngine.refreshAll(store: store)
                 }
-                .safeAreaInset(edge: .bottom) {
-                    TAppIOSFloatingSearchContainer(
-                        text: $searchText,
-                        placeholder: L10n.t("Tìm ứng dụng, Bundle ID, tác giả...", "Search apps, bundle ID, developer...", lang: store.language),
-                        palette: palette
-                    )
+            }
+            .navigationTitle(L10n.t("Kho nguồn", "Sources", lang: store.language))
+            .navigationBarTitleDisplayMode(.large)
+            .searchable(
+                text: $searchText,
+                placement: .navigationBarDrawer(displayMode: .automatic),
+                prompt: L10n.t("Tìm ứng dụng, Bundle ID, tác giả...", "Search apps, bundle ID, developer...", lang: store.language)
+            )
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { showSourceManager = true } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "tray.full.fill")
+                            Text(L10n.t("Nguồn (\(enabledSources.count))", "Repos (\(enabledSources.count))", lang: store.language))
+                                .font(.system(size: 14, weight: .semibold))
+                        }
+                    }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { showWebBrowser = true } label: {
+                        Image(systemName: "safari")
+                    }
+                    Button {
+                        Task { await sourceEngine.refreshAll(store: store) }
+                    } label: {
+                        Image(systemName: sourceEngine.isRefreshing ? "arrow.triangle.2.circlepath" : "arrow.clockwise")
+                    }
+                    Button { showAddSource = true } label: {
+                        Image(systemName: "plus")
+                    }
                 }
             }
-            .navigationBarHidden(true)
             .sheet(item: $selectedApp) { app in
                 AppDetailSheet(app: app, onDownloadAndSign: { version in
                     triggerDownloadAndSign(app: app, version: version)
@@ -215,109 +247,82 @@ struct SourcesView: View {
         }
     }
 
-    private var headerRow: some View {
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
+    private var compactControlBar: some View {
+        VStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 7) {
-                    Circle()
-                        .fill(palette.accent)
-                        .frame(width: 8, height: 8)
-                    Text("T-Sign")
-                        .font(.system(size: 32, weight: .bold))
-                        .foregroundStyle(palette.primaryText)
+                    Menu {
+                        Button {
+                            selectedSourceFilter = "ALL"
+                        } label: {
+                            HStack {
+                                Text(L10n.t("Tất cả nguồn (\(sourceEngine.apps.count))", "All Sources (\(sourceEngine.apps.count))", lang: store.language))
+                                if selectedSourceFilter == "ALL" { Image(systemName: "checkmark") }
+                            }
+                        }
+                        Divider()
+                        ForEach(enabledSources) { src in
+                            Button {
+                                selectedSourceFilter = src.url
+                            } label: {
+                                HStack {
+                                    Text(src.name)
+                                    if selectedSourceFilter == src.url { Image(systemName: "checkmark") }
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "line.3.horizontal.decrease.circle.fill")
+                            Text(selectedSourceName)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 10, weight: .bold))
+                        }
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(selectedSourceFilter == "ALL" ? palette.accent : .white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(selectedSourceFilter == "ALL" ? palette.editPillBg : palette.accent)
+                        .clipShape(Capsule())
+                    }
+
+                    ForEach(DiscoverCategory.allCases) { cat in
+                        filterPill(title: cat.title(store.language), isSelected: selectedCategory == cat) {
+                            selectedCategory = cat
+                        }
+                    }
                 }
-                Text(L10n.t("Kho nguồn & Trình ký IPA hợp nhất", "Unified IPA Store & On-Device Signer", lang: store.language))
-                    .font(.system(size: 13))
-                    .foregroundStyle(palette.secondaryText)
+                .padding(.vertical, 2)
             }
-            Spacer()
-
-            Button { showWebBrowser = true } label: {
-                TAppIOSCircleToolbarButton(systemName: "safari.fill", palette: palette)
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                Task { await sourceEngine.refreshAll(store: store) }
-            } label: {
-                TAppIOSCircleToolbarButton(
-                    systemName: sourceEngine.isRefreshing ? "arrow.triangle.2.circlepath" : "arrow.clockwise",
-                    palette: palette,
-                    tint: palette.accent
-                )
-            }
-            .buttonStyle(.plain)
-
-            Button { showAddSource = true } label: {
-                TAppIOSCircleToolbarButton(systemName: "plus", palette: palette)
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
-    private var bentoMetricsRow: some View {
-        HStack(spacing: 12) {
-            Button { showSourceManager = true } label: {
-                TAppIOSBentoShortcutCard(
-                    title: L10n.t("Nguồn IPA", "Sources", lang: store.language),
-                    subtitle: "\(store.sources.filter(\.isEnabled).count)/\(store.sources.count) " + L10n.t("đang bật", "active", lang: store.language),
-                    statusActive: !store.sources.filter(\.isEnabled).isEmpty,
-                    palette: palette
-                ) {
-                    BentoSolidVectorGlyph(
-                        systemName: "tray.full.fill",
-                        topColor: palette.accent,
-                        bottomColor: palette.accent.opacity(0.72)
-                    )
-                }
-            }
-            .buttonStyle(.plain)
-
-            Button { selectedTab = 1 } label: {
-                TAppIOSBentoShortcutCard(
-                    title: L10n.t("Thư viện & Tải", "Library & Queue", lang: store.language),
-                    subtitle: activeDownloadsCount > 0
-                        ? "\(activeDownloadsCount) " + L10n.t("đang tải", "downloading", lang: store.language)
-                        : "\(store.localIPAs.count) IPA",
-                    statusActive: activeDownloadsCount > 0,
-                    palette: palette
-                ) {
-                    BentoSolidVectorGlyph(
-                        systemName: "arrow.down.circle.fill",
-                        topColor: Color(tAppHex: 0x3D68FF),
-                        bottomColor: Color(tAppHex: 0x254EDB)
-                    )
-                }
-            }
-            .buttonStyle(.plain)
         }
     }
 
     private var installedAppUpdatesSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(L10n.t("Bản cập nhật ứng dụng (\(appUpdatesAvailable.count))", "App Updates (\(appUpdatesAvailable.count))", lang: store.language))
-                .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(palette.primaryText)
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L10n.t("Cập nhật có sẵn (\(appUpdatesAvailable.count))", "Updates Available (\(appUpdatesAvailable.count))", lang: store.language))
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(palette.secondaryText)
                 .padding(.horizontal, 4)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     ForEach(appUpdatesAvailable) { upd in
                         HStack(spacing: 10) {
                             AsyncAppIconView(
                                 urlString: upd.remoteApp.iconURL,
                                 localURL: store.iconURL(for: upd.localIPA),
                                 fallbackName: upd.localIPA.displayName,
-                                size: 42,
-                                cornerRadius: 10
+                                size: 38,
+                                cornerRadius: 9
                             )
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(upd.localIPA.displayName)
-                                    .font(.system(size: 14, weight: .semibold))
+                                    .font(.system(size: 13.5, weight: .semibold))
                                     .foregroundStyle(palette.primaryText)
                                     .lineLimit(1)
                                 Text("\(upd.localIPA.version) -> \(upd.latestVersion)")
-                                    .font(.system(size: 11.5).monospacedDigit())
+                                    .font(.system(size: 11).monospacedDigit())
                                     .foregroundStyle(palette.accent)
                                     .lineLimit(1)
                             }
@@ -325,16 +330,16 @@ struct SourcesView: View {
                                 triggerDownloadAndSign(app: upd.remoteApp, version: upd.remoteApp.latestVersion)
                             } label: {
                                 Text(L10n.t("Cập nhật", "Update", lang: store.language))
-                                    .font(.system(size: 12, weight: .bold))
+                                    .font(.system(size: 11.5, weight: .bold))
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
+                                    .padding(.vertical, 5)
                                     .background(Capsule().fill(palette.accent))
                             }
                             .buttonStyle(.plain)
                         }
-                        .padding(12)
-                        .tAppBorderlessCard(palette: palette, cornerRadius: 16)
+                        .padding(10)
+                        .tAppBorderlessCard(palette: palette, cornerRadius: 14)
                     }
                 }
             }
@@ -342,101 +347,60 @@ struct SourcesView: View {
     }
 
     private var newsCarouselSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(L10n.t("Tin mới từ nguồn", "Source News", lang: store.language))
-                .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(palette.primaryText)
-                .padding(.horizontal, 4)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(sourceEngine.news.prefix(12)) { item in
-                        Button {
-                            selectedNews = item
-                        } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(item.sourceName.uppercased())
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(palette.accent)
-                                    .lineLimit(1)
-                                Text(item.title)
-                                    .font(.system(size: 14.5, weight: .semibold))
-                                    .foregroundStyle(palette.primaryText)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(sourceEngine.news.prefix(10)) { item in
+                    Button {
+                        selectedNews = item
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.sourceName.uppercased())
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(palette.accent)
+                                .lineLimit(1)
+                            Text(item.title)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(palette.primaryText)
+                                .lineLimit(1)
+                                .multilineTextAlignment(.leading)
+                            if let caption = item.caption, !caption.isEmpty {
+                                Text(caption)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(palette.secondaryText)
                                     .lineLimit(2)
                                     .multilineTextAlignment(.leading)
-                                if let caption = item.caption, !caption.isEmpty {
-                                    Text(caption)
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(palette.secondaryText)
-                                        .lineLimit(2)
-                                        .multilineTextAlignment(.leading)
-                                }
                             }
-                            .frame(width: 230, alignment: .topLeading)
-                            .padding(14)
-                            .tAppBorderlessCard(palette: palette, cornerRadius: 16)
                         }
-                        .buttonStyle(.plain)
+                        .frame(width: 220, height: 74, alignment: .topLeading)
+                        .padding(12)
+                        .tAppBorderlessCard(palette: palette, cornerRadius: 14)
                     }
+                    .buttonStyle(.plain)
                 }
             }
-        }
-    }
-
-    private var categoryChipsStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(DiscoverCategory.allCases) { cat in
-                    filterPill(title: cat.title(store.language), isSelected: selectedCategory == cat) {
-                        selectedCategory = cat
-                    }
-                }
-            }
-            .padding(.vertical, 2)
-        }
-    }
-
-    private var sourceFilterStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                filterPill(
-                    title: L10n.t("Tất cả nguồn", "All Sources", lang: store.language) + " (\(sourceEngine.apps.count))",
-                    isSelected: selectedSourceFilter == "ALL"
-                ) {
-                    selectedSourceFilter = "ALL"
-                }
-
-                ForEach(store.sources.filter(\.isEnabled)) { src in
-                    filterPill(title: src.name, isSelected: selectedSourceFilter == src.url) {
-                        selectedSourceFilter = src.url
-                    }
-                }
-            }
-            .padding(.vertical, 2)
         }
     }
 
     private func filterPill(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
                 .foregroundStyle(isSelected ? .white : palette.primaryText)
                 .lineLimit(1)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
                 .background(isSelected ? palette.accent : palette.card)
                 .clipShape(Capsule())
-                .shadow(color: palette.cardShadow, radius: palette.isDark ? 0 : 6, y: palette.isDark ? 0 : 2)
         }
         .buttonStyle(.plain)
     }
 
     private var appsListSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(L10n.t("Ứng dụng có sẵn", "Available Apps", lang: store.language))
-                    .font(.system(size: 20, weight: .bold))
-                    .foregroundStyle(palette.primaryText)
+                Text(L10n.t("Ứng dụng (\(filteredApps.count))", "Apps (\(filteredApps.count))", lang: store.language))
+                    .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(palette.secondaryText)
                 Spacer()
 
                 Menu {
@@ -455,17 +419,9 @@ struct SourcesView: View {
                         Image(systemName: "arrow.up.arrow.down")
                         Text(sortOrder.title(store.language))
                     }
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(palette.accent)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(palette.editPillBg)
-                    .clipShape(Capsule())
                 }
-
-                Text("\(filteredApps.count)")
-                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(palette.secondaryText)
             }
             .padding(.horizontal, 4)
 
@@ -482,7 +438,7 @@ struct SourcesView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 36)
-                .tAppBorderlessCard(palette: palette)
+                .tAppBorderlessCard(palette: palette, cornerRadius: 16)
             } else {
                 LazyVStack(spacing: 0) {
                     let visible = Array(filteredApps.prefix(150))
@@ -497,7 +453,7 @@ struct SourcesView: View {
                         )
                     }
                 }
-                .tAppBorderlessCard(palette: palette, cornerRadius: 18)
+                .tAppBorderlessCard(palette: palette, cornerRadius: 16)
             }
         }
     }
@@ -559,9 +515,9 @@ private struct StoreAppRow: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                AsyncAppIconView(urlString: app.iconURL, localURL: nil, fallbackName: app.name, size: 48, cornerRadius: 12)
+                AsyncAppIconView(urlString: app.iconURL, localURL: nil, fallbackName: app.name, size: 46, cornerRadius: 11)
 
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2.5) {
                     HStack(spacing: 5) {
                         Text(app.name)
                             .font(.system(size: 15.5, weight: .semibold))
@@ -569,7 +525,7 @@ private struct StoreAppRow: View {
                             .lineLimit(1)
                         if isFavorite {
                             Image(systemName: "star.fill")
-                                .font(.system(size: 10.5))
+                                .font(.system(size: 10))
                                 .foregroundStyle(palette.warning)
                         }
                     }
@@ -627,15 +583,15 @@ private struct StoreAppRow: View {
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 11)
+            .padding(.vertical, 10.5)
             .contentShape(Rectangle())
             .onTapGesture(perform: onTap)
 
             if showDivider {
                 Rectangle()
                     .fill(palette.divider)
-                    .frame(height: 0.67)
-                    .padding(.leading, 74)
+                    .frame(height: 0.5)
+                    .padding(.leading, 72)
             }
         }
     }

@@ -20,6 +20,7 @@
 		338CAE0B00EEAEB686F5BC9B /* AppDetailSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF60CDE0465681722D339D45 /* AppDetailSheet.swift */; };
 		3698D402D550CB29D24C82F3 /* TSignPorcelain@2x.png in Resources */ = {isa = PBXBuildFile; fileRef = 38DBCB0E5255BA31E48990B1 /* TSignPorcelain@2x.png */; };
 		3988430A9B24718F7F2E0BC8 /* AppUpdateManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3078CD1347613C735D83896C /* AppUpdateManager.swift */; };
+		48B367D332A069710861B48A /* TSignDocumentPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CAB831FDA9E2121D4CCC5AC /* TSignDocumentPicker.swift */; };
 		4E444796A116BB766BEAC881 /* ZIPFoundation in Frameworks */ = {isa = PBXBuildFile; productRef = 955B9AECBB1DA20F4A90FDA3 /* ZIPFoundation */; };
 		65038C48EA2E8F51C625142C /* DefaultSources.json in Resources */ = {isa = PBXBuildFile; fileRef = ABACF93940DA2B54DF420EA0 /* DefaultSources.json */; };
 		6BEA2FFF4174361C3C70B97B /* CertificatesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E64913E5F09C8582DE322A35 /* CertificatesView.swift */; };
@@ -75,6 +76,7 @@
 		43A7DC8D5BAE90E90DCC51D1 /* T-SignTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = "T-SignTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 		5149E15EEF29A42C50449E2A /* WiFiUploaderServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WiFiUploaderServer.swift; sourceTree = "<group>"; };
 		5C96FFE46C6E58B20E9A6701 /* MobileProvisionParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileProvisionParser.swift; sourceTree = "<group>"; };
+		5CAB831FDA9E2121D4CCC5AC /* TSignDocumentPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TSignDocumentPicker.swift; sourceTree = "<group>"; };
 		6C4388063A2F9F42142BE46E /* SourcesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourcesView.swift; sourceTree = "<group>"; };
 		6DC8D31EC1D5077D18A06166 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		78D21B316CFD8542018DB62A /* MainTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainTabView.swift; sourceTree = "<group>"; };
@@ -319,6 +321,7 @@
 			isa = PBXGroup;
 			children = (
 				1CB3CDF14BEE54C417EC6EE7 /* AppUpdateBannerAndSheet.swift */,
+				5CAB831FDA9E2121D4CCC5AC /* TSignDocumentPicker.swift */,
 			);
 			path = Components;
 			sourceTree = "<group>";
@@ -446,6 +449,7 @@
 				6F8C68CF446F50DD9C01AC1C /* SourceEngine.swift in Sources */,
 				A923B36879346C71A0E44920 /* SourcesView.swift in Sources */,
 				E37CCE3768D337EB18900730 /* TSignApp.swift in Sources */,
+				48B367D332A069710861B48A /* TSignDocumentPicker.swift in Sources */,
 				F41B22662CD995B6048431D3 /* TSignEngine.swift in Sources */,
 				11DEC681167A8B95A4374FAF /* TSignTheme.swift in Sources */,
 				BED00D4F6DD6DD8BE9F0D348 /* ToolsView.swift in Sources */,
@@ -557,7 +561,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGN_IDENTITY = "";
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEVELOPMENT_TEAM = "";
 				INFOPLIST_FILE = "T-Sign/Resources/Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -565,7 +569,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.0.0;
+				MARKETING_VERSION = 2.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.tsign.ios;
 				PRODUCT_NAME = "T-Sign";
 				SDKROOT = iphoneos;
@@ -579,7 +583,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGN_IDENTITY = "";
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEVELOPMENT_TEAM = "";
 				INFOPLIST_FILE = "T-Sign/Resources/Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -587,7 +591,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.0.0;
+				MARKETING_VERSION = 2.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.tsign.ios;
 				PRODUCT_NAME = "T-Sign";
 				SDKROOT = iphoneos;

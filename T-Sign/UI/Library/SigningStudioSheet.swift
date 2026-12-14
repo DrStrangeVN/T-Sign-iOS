@@ -54,7 +54,7 @@ struct SigningStudioSheet: View {
     @State private var inspection: BundleInspectionResult?
     @State private var isInspecting: Bool = false
     @State private var customEntitlementsText: String = ""
-    @State private var showEntitlementsImporter: Bool = false
+    @State private var pickerRequest: DocumentPickerSheetRequest?
 
     // Dylib path rewrite
     @State private var dylibRewriteOld: String = ""
@@ -165,15 +165,8 @@ struct SigningStudioSheet: View {
                     }
                 }
             }
-            .fileImporter(isPresented: $showEntitlementsImporter, allowedContentTypes: [.item]) { res in
-                if case .success(let url) = res {
-                    let accessed = url.startAccessingSecurityScopedResource()
-                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                    if let xml = try? String(contentsOf: url, encoding: .utf8) {
-                        customEntitlementsText = xml
-                        options.customEntitlementsXML = xml
-                    }
-                }
+            .sheet(item: $pickerRequest) { req in
+                TSignDocumentPicker(allowedTypes: req.allowedTypes, allowsMultipleSelection: req.allowsMultipleSelection, onPick: req.onPick)
             }
             .alert(L10n.t("Lưu cấu hình ký mẫu", "Save Signing Preset", lang: store.language), isPresented: $showSavePresetAlert) {
                 TextField(L10n.t("Tên mẫu (vd: Clone + NoWatch)", "Preset name", lang: store.language), text: $presetName)
@@ -787,7 +780,16 @@ struct SigningStudioSheet: View {
         ) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Button { showEntitlementsImporter = true } label: {
+                    Button {
+                        pickerRequest = DocumentPickerSheetRequest(allowedTypes: TSignDocumentPicker.allFiles, allowsMultipleSelection: false) { urls in
+                            guard let first = urls.first else { return }
+                            let local = TSignDocumentPicker.copyToTempSandbox(first, tempDir: store.tempDir)
+                            if let xml = try? String(contentsOf: local, encoding: .utf8) {
+                                customEntitlementsText = xml
+                                options.customEntitlementsXML = xml
+                            }
+                        }
+                    } label: {
                         Label(L10n.t("Chọn file .entitlements", "Import .entitlements", lang: store.language), systemImage: "doc.badge.plus")
                             .font(.caption.weight(.bold))
                             .foregroundStyle(palette.accent)

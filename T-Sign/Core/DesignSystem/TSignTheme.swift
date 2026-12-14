@@ -100,13 +100,13 @@ public struct TAppIOSPalette: Sendable, Equatable {
         switch resolved {
         case .light:
             self.isDark = false
-            self.canvas = Color(tAppHex: 0xF5F6FA)
+            self.canvas = Color(tAppHex: 0xF2F2F7)
             self.card = Color(tAppHex: 0xFFFFFF)
-            self.cardSecondary = Color(tAppHex: 0xEFF1F7)
+            self.cardSecondary = Color(tAppHex: 0xE9E9F0)
             self.selected = Color(tAppHex: 0xE0F7FA)
-            self.divider = Color(tAppHex: 0x0F172A, alpha: 0.06)
+            self.divider = Color(tAppHex: 0x0F172A, alpha: 0.08)
             self.primaryText = Color(tAppHex: 0x111827)
-            self.secondaryText = Color(tAppHex: 0x8E95A5)
+            self.secondaryText = Color(tAppHex: 0x6B7280)
             self.accent = accentLight
             self.chevronBg = Color(tAppHex: 0xECEFF6)
             self.chevronFg = Color(tAppHex: 0x64748B)
@@ -114,11 +114,11 @@ public struct TAppIOSPalette: Sendable, Equatable {
 
         case .midnight:
             self.isDark = true
-            self.canvas = Color(tAppHex: 0x12121D)
-            self.card = Color(tAppHex: 0x1E1E2C)
-            self.cardSecondary = Color(tAppHex: 0x292A3D)
+            self.canvas = Color(tAppHex: 0x0E1017)
+            self.card = Color(tAppHex: 0x191C26)
+            self.cardSecondary = Color(tAppHex: 0x242836)
             self.selected = Color(tAppHex: 0x1A3340)
-            self.divider = Color.white.opacity(0.065)
+            self.divider = Color.white.opacity(0.07)
             self.primaryText = Color(tAppHex: 0xFFFFFF)
             self.secondaryText = Color(tAppHex: 0x949AB3)
             self.accent = accentDark
@@ -129,10 +129,10 @@ public struct TAppIOSPalette: Sendable, Equatable {
         case .oled:
             self.isDark = true
             self.canvas = Color(tAppHex: 0x000000)
-            self.card = Color(tAppHex: 0x17171B)
-            self.cardSecondary = Color(tAppHex: 0x232329)
+            self.card = Color(tAppHex: 0x151519)
+            self.cardSecondary = Color(tAppHex: 0x222228)
             self.selected = Color(tAppHex: 0x162C36)
-            self.divider = Color.white.opacity(0.075)
+            self.divider = Color.white.opacity(0.08)
             self.primaryText = Color(tAppHex: 0xFFFFFF)
             self.secondaryText = Color(tAppHex: 0x8E8E98)
             self.accent = accentDark
@@ -265,7 +265,7 @@ public struct TAppIOSIconTile: View {
     public var size: CGFloat = 30
     public var cornerRadius: CGFloat = 8
 
-    public init(systemName: String, color: Color, size: CGFloat = 30, cornerRadius: CGFloat = 8) {
+    public init(systemName: String, color: Color, size: CGFloat = 28, cornerRadius: CGFloat = 7) {
         self.systemName = systemName
         self.color = color
         self.size = size
@@ -306,12 +306,12 @@ public struct TAppIOSGroupedSection<Content: View>: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .center, spacing: 12) {
                     Text(title)
-                        .font(.system(size: 20, weight: .bold))
-                        .foregroundStyle(palette.primaryText)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(palette.secondaryText)
                         .lineLimit(1)
                     Spacer(minLength: 8)
                     if let toggle {
@@ -322,17 +322,17 @@ public struct TAppIOSGroupedSection<Content: View>: View {
                 }
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(.system(size: 13))
+                        .font(.system(size: 12.5))
                         .foregroundStyle(palette.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 12)
 
             VStack(spacing: 0) {
                 content
             }
-            .tAppBorderlessCard(palette: palette, cornerRadius: 18)
+            .tAppBorderlessCard(palette: palette, cornerRadius: 16)
         }
     }
 }
@@ -390,8 +390,8 @@ public struct TAppIOSSettingsRow<Trailing: View>: View {
             if showDivider {
                 Rectangle()
                     .fill(palette.divider)
-                    .frame(height: 0.67)
-                    .padding(.leading, 56)
+                    .frame(height: 0.5)
+                    .padding(.leading, 54)
             }
         }
     }

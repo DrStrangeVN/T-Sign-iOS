@@ -30,6 +30,7 @@ public enum CertImportError: LocalizedError {
     case invalidP12PasswordOrFormat(OSStatus)
     case p12MissingIdentity
     case missingFilesInZipPack
+    case passwordRequiredForPack(p12URL: URL, provisionURL: URL)
 
     public var errorDescription: String? {
         switch self {
@@ -41,6 +42,8 @@ public enum CertImportError: LocalizedError {
             return "File .p12 không chứa chứng chỉ ký hợp lệ."
         case .missingFilesInZipPack:
             return "Gói nén .zip/.ksign phải chứa cả tệp .p12 và .mobileprovision."
+        case .passwordRequiredForPack:
+            return "Gói chứng chỉ .zip cần nhập mật khẩu để mở khóa file .p12."
         }
     }
 }
@@ -150,7 +153,8 @@ public enum MobileProvisionParser {
         var textFiles: [URL] = []
 
         for case let url as URL in enumerator {
-            if url.lastPathComponent.hasPrefix("__MACOSX") || url.lastPathComponent.hasPrefix(".") {
+            let pathComponents = url.pathComponents
+            if pathComponents.contains("__MACOSX") || url.lastPathComponent.hasPrefix(".") {
                 continue
             }
             let ext = url.pathExtension.lowercased()
@@ -190,24 +194,67 @@ public enum MobileProvisionParser {
     }
 
     @MainActor
+    public static func extractCertificatePackToStaging(
+        from archiveURL: URL,
+        fallbackPassword: String? = nil,
+        into store: WorkspaceStore
+    ) throws -> (stagingDir: URL, pack: DiscoveredCertPack) {
+        let fm = FileManager.default
+        let staging = store.tempDir.appendingPathComponent("certpack-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        try fm.unzipItem(at: archiveURL, to: staging)
+        let pack = try discoverCertPackFiles(in: staging, fallbackPassword: fallbackPassword)
+        return (staging, pack)
+    }
+
+    @MainActor
     public static func importCertificatePack(
         from archiveURL: URL,
         fallbackPassword: String? = nil,
         into store: WorkspaceStore
     ) throws -> CertificateRecord {
         let fm = FileManager.default
-        let staging = store.tempDir.appendingPathComponent("certpack-\(UUID().uuidString)", isDirectory: true)
-        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        let extracted = try extractCertificatePackToStaging(from: archiveURL, fallbackPassword: fallbackPassword, into: store)
+        let staging = extracted.stagingDir
+        let pack = extracted.pack
         defer { try? fm.removeItem(at: staging) }
 
-        try fm.unzipItem(at: archiveURL, to: staging)
-        let pack = try discoverCertPackFiles(in: staging, fallbackPassword: fallbackPassword)
-        return try importCertificate(
-            p12URL: pack.p12URL,
-            provisionURL: pack.provisionURL,
-            password: pack.discoveredPassword,
-            into: store
-        )
+        var candidates: [String] = []
+        for candidate in [pack.discoveredPassword, fallbackPassword ?? "", "", "1", "123456", "applep12.com", "applep12"] {
+            if !candidates.contains(candidate) {
+                candidates.append(candidate)
+            }
+        }
+
+        var lastError: Error?
+        for pwd in candidates {
+            do {
+                return try importCertificate(
+                    p12URL: pack.p12URL,
+                    provisionURL: pack.provisionURL,
+                    password: pwd,
+                    into: store
+                )
+            } catch let certErr as CertImportError {
+                lastError = certErr
+                if case .invalidP12PasswordOrFormat = certErr {
+                    continue
+                }
+                throw certErr
+            }
+        }
+
+        if let certErr = lastError as? CertImportError, case .invalidP12PasswordOrFormat = certErr {
+            let pendingID = UUID().uuidString
+            let savedP12 = store.tempDir.appendingPathComponent("pack-\(pendingID)-\(pack.p12URL.lastPathComponent)")
+            let savedProv = store.tempDir.appendingPathComponent("pack-\(pendingID)-\(pack.provisionURL.lastPathComponent)")
+            try? fm.removeItem(at: savedP12)
+            try? fm.removeItem(at: savedProv)
+            try fm.copyItem(at: pack.p12URL, to: savedP12)
+            try fm.copyItem(at: pack.provisionURL, to: savedProv)
+            throw CertImportError.passwordRequiredForPack(p12URL: savedP12, provisionURL: savedProv)
+        }
+        throw lastError ?? CertImportError.missingFilesInZipPack
     }
 
     @MainActor
