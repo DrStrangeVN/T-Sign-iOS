@@ -11,11 +11,19 @@
       "bundleIdentifier": "com.tsign.ios",
       "developerName": "T-Sign Team",
       "subtitle": "Pro On-Device IPA Signer, Repo Hub & OTA Installer",
-      "localizedDescription": "T-Sign v2.0.0 combines native Zsign Mach-O signing, multi-source IPA browser, Web IPA Sniffer, File Manager Pro (Plist/Hex/Unzip), PPQ & Custom Info.plist Studio, .zip/.ksign Cert Pack auto-import, and 1-tap Self-OTA updates.",
+      "localizedDescription": "T-Sign v2.2.0 combines native Zsign Mach-O signing, iOS Share Extension + Open-In loopback bridge (Sign & Install 1-Tap), multi-source IPA browser, Web IPA Sniffer, File Manager Pro (Plist/Hex/Unzip), PPQ & Custom Info.plist Studio, .zip/.ksign Cert Pack auto-import, and 1-tap Self-OTA updates.",
       "iconURL": "https://raw.githubusercontent.com/DrStrangeVN/T-Sign-iOS/main/T-Sign/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
       "tintColor": "#06B6D4",
       "category": "utilities",
       "versions": [
+        {
+          "version": "2.2.0",
+          "date": "2026-12-14",
+          "localizedDescription": "Add native iOS Share Extension (TSignShareExtension.appex) with loopback HTTP streaming bridge, fix Info.plist Open-In handoff for Files/Telegram/Safari, 1-Tap Quick Sign & Install sheet ('Cài luôn'), and auto itms-services:// trigger.",
+          "downloadURL": "https://github.com/DrStrangeVN/T-Sign-iOS/releases/download/v2.2.0/T-Sign-2.2.0.ipa",
+          "size": 8042312,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "2.1.1",
           "date": "2026-12-14",
@@ -52,6 +60,14 @@
     }
   ],
   "news": [
+    {
+      "identifier": "tsign-v22-release",
+      "title": "T-Sign v2.2.0 — Share Extension & Cài Luôn 1 Chạm",
+      "caption": "Chia sẻ file .ipa/.zip/.deb trực tiếp từ Files, Telegram, Safari sang T-Sign bằng Share Sheet gốc, chọn 'Ký & Cài luôn' 1 chạm và tự kích hoạt hộp thoại cài đặt iOS.",
+      "date": "2026-12-14",
+      "url": "https://github.com/DrStrangeVN/T-Sign-iOS/releases/tag/v2.2.0",
+      "appID": "com.tsign.ios"
+    },
     {
       "identifier": "tsign-v211-release",
       "title": "T-Sign v2.1.1 — Vá lỗi -26275 OpenSSL .p12 & Bộ Icon Kính Mờ 3D",

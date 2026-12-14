@@ -12,6 +12,7 @@ struct LibraryView: View {
 
     @Binding var selectedTab: Int
     @Binding var pendingOTAItem: LocalIPAItem?
+    @Binding var quickInstallPayload: QuickInstallPayload?
 
     enum Segment: Int, CaseIterable {
         case unsigned = 0
@@ -299,6 +300,7 @@ struct LibraryView: View {
                                 else { selectedIDs.insert(item.id) }
                             },
                             onSign: { signingRequest = SigningRequest(item: item, initialOptions: nil) },
+                            onQuickInstall: { quickInstallPayload = QuickInstallPayload(source: .localIPA(item, autoStart: true)) },
                             onClone: { signingRequest = SigningRequest(item: item, initialOptions: cloneOptions(for: item)) },
                             onInstall: { pendingOTAItem = item },
                             onInspect: { inspectTarget = item },
@@ -451,6 +453,7 @@ private struct LocalIPARow: View {
     let showDivider: Bool
     let onToggleSelect: () -> Void
     let onSign: () -> Void
+    let onQuickInstall: () -> Void
     let onClone: () -> Void
     let onInstall: () -> Void
     let onInspect: () -> Void
@@ -521,20 +524,28 @@ private struct LocalIPARow: View {
                 Spacer(minLength: 6)
 
                 if !isSelectionMode {
-                    Button(action: item.isSigned ? onInstall : onSign) {
-                        Text(item.isSigned ? L10n.t("Cài đặt", "Install", lang: language) : L10n.t("Ký", "Sign", lang: language))
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .background(palette.accent)
-                            .clipShape(Capsule())
+                    Button(action: item.isSigned ? onInstall : onQuickInstall) {
+                        Label(
+                            item.isSigned ? L10n.t("Cài đặt", "Install", lang: language) : L10n.t("Cài luôn", "Install", lang: language),
+                            systemImage: item.isSigned ? "arrow.down.app" : "bolt.fill"
+                        )
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 7)
+                        .background(palette.accent)
+                        .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
 
                     Menu {
                         Button(action: onSign) {
-                            Label(L10n.t("Ký lại / Tuỳ chỉnh", "Re-sign / Customize", lang: language), systemImage: "signature")
+                            Label(item.isSigned ? L10n.t("Ký lại / Tuỳ chỉnh", "Re-sign / Customize", lang: language) : L10n.t("Tuỳ chỉnh & Ký (Studio)", "Customize & Sign (Studio)", lang: language), systemImage: "signature")
+                        }
+                        if !item.isSigned {
+                            Button(action: onQuickInstall) {
+                                Label(L10n.t("Ký & Cài luôn", "Quick Sign & Install", lang: language), systemImage: "bolt.fill")
+                            }
                         }
                         Button(action: onClone) {
                             Label(L10n.t("Nhân bản ứng dụng (Clone + Badge)", "Clone App (New ID + Badge)", lang: language), systemImage: "doc.on.doc")

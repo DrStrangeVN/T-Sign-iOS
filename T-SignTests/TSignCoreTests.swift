@@ -415,4 +415,89 @@ final class TSignCoreTests: XCTestCase {
         XCTAssertTrue(record.name.contains("Jiangxi Jiameng"), "Unexpected cert name: \(record.name)")
         store.deleteCertificate(record)
     }
+
+    func testShareDeepLinkParserHandlesShareImportOpenURLAndRepoURL() throws {
+        let shareURL = try XCTUnwrap(URL(string: "tsign://share-import?port=51234&token=abc123&mode=install&count=2"))
+        XCTAssertEqual(
+            ShareDeepLinkParser.parse(shareURL),
+            .shareImport(port: 51234, token: "abc123", mode: .install, expectedCount: 2)
+        )
+
+        let badShareURL = try XCTUnwrap(URL(string: "tsign://share-import?port=0&token="))
+        XCTAssertNil(ShareDeepLinkParser.parse(badShareURL))
+
+        let openIPAURL = try XCTUnwrap(URL(string: "tsign://open-url?url=https%3A%2F%2Fexample.com%2Fapp.ipa&mode=studio"))
+        XCTAssertEqual(
+            ShareDeepLinkParser.parse(openIPAURL),
+            .openURL(targetURL: URL(string: "https://example.com/app.ipa")!, mode: .studio)
+        )
+
+        let repoURL = try XCTUnwrap(URL(string: "tsign://source?url=https%3A%2F%2Fexample.com%2Frepo.json"))
+        XCTAssertEqual(
+            ShareDeepLinkParser.parse(repoURL),
+            .addSource(rawSourceURL: "https://example.com/repo.json")
+        )
+    }
+
+    func testShareLoopbackServerStreamsFilesRejectsBadTokenAndSignalsDone() async throws {
+        let tmpFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("share-test-\(UUID().uuidString).ipa")
+        let payload = Data("TSIGN-SHARE-PAYLOAD-0123456789".utf8)
+        try payload.write(to: tmpFile)
+        defer { try? FileManager.default.removeItem(at: tmpFile) }
+
+        let server = ShareLoopbackHTTPServer(fileURLs: [tmpFile], token: "secret-tok")
+        let doneExp = expectation(description: "done signal received")
+
+        let port: UInt16 = try await withCheckedThrowingContinuation { cont in
+            server.start(
+                onReady: { result in
+                    cont.resume(with: result)
+                },
+                onDone: {
+                    doneExp.fulfill()
+                }
+            )
+        }
+        defer { server.stop() }
+
+        let session = URLSession(configuration: .ephemeral)
+        let manifestURL = URL(string: "http://127.0.0.1:\(port)/manifest?token=secret-tok")!
+        let (manifestData, manifestResp) = try await session.data(from: manifestURL)
+        XCTAssertEqual((manifestResp as? HTTPURLResponse)?.statusCode, 200)
+        let descriptors = try JSONDecoder().decode([ShareTransferFileDescriptor].self, from: manifestData)
+        XCTAssertEqual(descriptors.count, 1)
+        XCTAssertEqual(descriptors.first?.name, tmpFile.lastPathComponent)
+        XCTAssertEqual(descriptors.first?.size, Int64(payload.count))
+
+        let badTokenURL = URL(string: "http://127.0.0.1:\(port)/file/0?token=wrong")!
+        let (_, badResp) = try await session.data(from: badTokenURL)
+        XCTAssertEqual((badResp as? HTTPURLResponse)?.statusCode, 403)
+
+        let fileURL = URL(string: "http://127.0.0.1:\(port)/file/0?token=secret-tok")!
+        let (fileData, fileResp) = try await session.data(from: fileURL)
+        XCTAssertEqual((fileResp as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertEqual(fileData, payload)
+
+        let doneURL = URL(string: "http://127.0.0.1:\(port)/done?token=secret-tok")!
+        let (_, doneResp) = try await session.data(from: doneURL)
+        XCTAssertEqual((doneResp as? HTTPURLResponse)?.statusCode, 200)
+        await fulfillment(of: [doneExp], timeout: 2.0)
+    }
+
+    func testInfoPlistOpenInAndDocumentTypesConfiguration() throws {
+        let info = try XCTUnwrap(Bundle.main.infoDictionary)
+        XCTAssertEqual(info["LSSupportsOpeningDocumentsInPlace"] as? Bool, false)
+
+        let docTypes = try XCTUnwrap(info["CFBundleDocumentTypes"] as? [[String: Any]])
+        XCTAssertFalse(docTypes.isEmpty)
+        for doc in docTypes {
+            let rank = doc["LSHandlerRank"] as? String
+            XCTAssertEqual(rank, "Default", "Expected LSHandlerRank=Default in \(doc["CFBundleTypeName"] ?? "unknown")")
+        }
+
+        let exportedUTIs = try XCTUnwrap(info["UTExportedTypeDeclarations"] as? [[String: Any]])
+        let hasTipa = exportedUTIs.contains { ($0["UTTypeIdentifier"] as? String) == "com.tsign.ios.tipa" }
+        XCTAssertTrue(hasTipa, "Missing exported com.tsign.ios.tipa UTI")
+    }
 }

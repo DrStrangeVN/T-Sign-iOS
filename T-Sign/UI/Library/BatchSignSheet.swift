@@ -146,6 +146,7 @@ struct IPAInspectorSheet: View {
     @Environment(\.dismiss) var dismiss
 
     let item: LocalIPAItem
+    @State private var hasAutoTriggeredITMS: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -242,6 +243,7 @@ struct OTAInstallSheet: View {
     @Environment(\.dismiss) var dismiss
 
     let item: LocalIPAItem
+    @State private var hasAutoTriggeredITMS: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -327,7 +329,18 @@ struct OTAInstallSheet: View {
                 }
             }
             .onAppear {
+                hasAutoTriggeredITMS = false
                 try? otaServer.start(for: item, store: store)
+            }
+            .onChange(of: otaServer.itmsURL) { _, newURL in
+                guard let newURL,
+                      store.autoTriggerITMSPrompt,
+                      !hasAutoTriggeredITMS else { return }
+                hasAutoTriggeredITMS = true
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    openURL(newURL)
+                }
             }
             .onDisappear {
                 otaServer.stop()

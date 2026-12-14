@@ -14,6 +14,7 @@
 		09FEE6C4EC33B49565F27024 /* BackgroundKeepAlive.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EA62AB4479E4DD13729DCA4 /* BackgroundKeepAlive.swift */; };
 		11DEC681167A8B95A4374FAF /* TSignTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D6BD4750F5F883934ABF13D /* TSignTheme.swift */; };
 		26D31EFBABC2D9B827B7384B /* backloop.p12 in Resources */ = {isa = PBXBuildFile; fileRef = 798DFCD488D8438BCC8FF61E /* backloop.p12 */; };
+		27B2B86E5F5335917090FD85 /* QuickInstallSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 687AE9CB7CE69F03F771C83E /* QuickInstallSheet.swift */; };
 		2875DF6948847DDB448E78E8 /* AppModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14DAD29486ABBF9B5374337C /* AppModels.swift */; };
 		2A7CA64C1D6601BD2B5E7084 /* TSignCoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD22AA3871CABBE174EA6B0F /* TSignCoreTests.swift */; };
 		2BB0771F96C1508A96A2E32C /* TSignPorcelain@3x.png in Resources */ = {isa = PBXBuildFile; fileRef = A9E9038D962B2F40B9D06FD9 /* TSignPorcelain@3x.png */; };
@@ -23,6 +24,7 @@
 		3988430A9B24718F7F2E0BC8 /* AppUpdateManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3078CD1347613C735D83896C /* AppUpdateManager.swift */; };
 		48B367D332A069710861B48A /* TSignDocumentPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CAB831FDA9E2121D4CCC5AC /* TSignDocumentPicker.swift */; };
 		4E444796A116BB766BEAC881 /* OpenSSL in Frameworks */ = {isa = PBXBuildFile; productRef = E7A89BEB4697C9F26C1E099F /* OpenSSL */; };
+		5F045ABFCB8E989310626C20 /* ShareLoopbackHTTPServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F79B8E5318A86D3CB2381946 /* ShareLoopbackHTTPServer.swift */; };
 		65038C48EA2E8F51C625142C /* DefaultSources.json in Resources */ = {isa = PBXBuildFile; fileRef = ABACF93940DA2B54DF420EA0 /* DefaultSources.json */; };
 		6BEA2FFF4174361C3C70B97B /* CertificatesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E64913E5F09C8582DE322A35 /* CertificatesView.swift */; };
 		6C64C73366BCC24A82895FF8 /* TSignDefault@2x.png in Resources */ = {isa = PBXBuildFile; fileRef = BBC5D8D8D90D2B7BEFD3083F /* TSignDefault@2x.png */; };
@@ -31,6 +33,7 @@
 		70F50C2CFA0D2BD4F373B1EE /* FileManagerProView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A042B61D0E23B2BA03E0A207 /* FileManagerProView.swift */; };
 		70F5F640B548F396854C5389 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 6DC8D31EC1D5077D18A06166 /* Assets.xcassets */; };
 		72DEE04937233EAF1AFC6E08 /* WebSnifferBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB8F0AB120831A08CEB0BC9B /* WebSnifferBrowserView.swift */; };
+		74A46DD219CC4D740DACE6F3 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A7957CDEFF6D2D691DDD84A /* ShareViewController.swift */; };
 		7538C58831977A6F6B9DA767 /* backloop_domain.txt in Resources */ = {isa = PBXBuildFile; fileRef = 92A0848E9544A7032ECB5EE6 /* backloop_domain.txt */; };
 		836099131080FEB355C81C75 /* TurboDownloadManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A2420C2591B626624764FB6 /* TurboDownloadManager.swift */; };
 		9052C02DDF1E4D04D6264988 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D511B4172D22DB5936E8BFB /* LibraryView.swift */; };
@@ -39,6 +42,7 @@
 		97B9B83B6498FDF5DC6265A9 /* ZIPFoundation in Frameworks */ = {isa = PBXBuildFile; productRef = 955B9AECBB1DA20F4A90FDA3 /* ZIPFoundation */; };
 		99F9A273BEC448D7D22C39E9 /* AddSourceSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19D334D96552CB0975DB7ADA /* AddSourceSheet.swift */; };
 		9FE72CFE4B02FE19B5F2E317 /* Zsign in Frameworks */ = {isa = PBXBuildFile; productRef = B3E3C77C9BD9DC51685585EB /* Zsign */; };
+		A35959E68172FCD56CED4BDE /* TSignShareExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5A568D41182F1FF3A8C7087C /* TSignShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A923B36879346C71A0E44920 /* SourcesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C4388063A2F9F42142BE46E /* SourcesView.swift */; };
 		AA9A5891A48B99FB1030EBA5 /* TSignDark@2x.png in Resources */ = {isa = PBXBuildFile; fileRef = C79DEBABDD9898C74D19B324 /* TSignDark@2x.png */; };
 		B917F26F1D53E5A1EA222B40 /* SigningStudioSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34F5D87A440FC75F60F31D43 /* SigningStudioSheet.swift */; };
@@ -46,12 +50,21 @@
 		BED00D4F6DD6DD8BE9F0D348 /* ToolsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEAD6769E00EAC597F296729 /* ToolsView.swift */; };
 		D134CF9352C572EC1A07152B /* TSignCyan@3x.png in Resources */ = {isa = PBXBuildFile; fileRef = B0F3BA2991C40D246833CFA3 /* TSignCyan@3x.png */; };
 		D59AA3EE4116EC363532A95D /* AppUpdateBannerAndSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CB3CDF14BEE54C417EC6EE7 /* AppUpdateBannerAndSheet.swift */; };
+		DD15363C03E2A10B41BED59A /* TSignDefault@3x.png in Resources */ = {isa = PBXBuildFile; fileRef = 449AE337222FFAAF7C986C45 /* TSignDefault@3x.png */; };
 		E37CCE3768D337EB18900730 /* TSignApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE7971C4E1D19128A2DE2F14 /* TSignApp.swift */; };
 		E3C4AFCA3D34B6990268FCC3 /* ArchiveAndDebTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C74E6F99486108D3FDA5994 /* ArchiveAndDebTool.swift */; };
+		EB0B36C9EA5BF4B85289C3DB /* ShareLoopbackHTTPServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F79B8E5318A86D3CB2381946 /* ShareLoopbackHTTPServer.swift */; };
 		F41B22662CD995B6048431D3 /* TSignEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1F4DD2590997209AA22CEDB /* TSignEngine.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		19DEFF9A4F168A964F0A894D /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 28AF6DE48568F0435B4E4B36 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 9C8DC2D3FCD55910ED1FA4A5;
+			remoteInfo = TSignShareExtension;
+		};
 		7C5ABDC520E43875BE86EC82 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 28AF6DE48568F0435B4E4B36 /* Project object */;
@@ -60,6 +73,20 @@
 			remoteInfo = "T-Sign";
 		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		964414B98CCBCEFDBF3A24B9 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A35959E68172FCD56CED4BDE /* TSignShareExtension.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		0D511B4172D22DB5936E8BFB /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
@@ -73,14 +100,17 @@
 		34F5D87A440FC75F60F31D43 /* SigningStudioSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SigningStudioSheet.swift; sourceTree = "<group>"; };
 		38DBCB0E5255BA31E48990B1 /* TSignPorcelain@2x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "TSignPorcelain@2x.png"; sourceTree = "<group>"; };
 		3A2420C2591B626624764FB6 /* TurboDownloadManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TurboDownloadManager.swift; sourceTree = "<group>"; };
+		3A7957CDEFF6D2D691DDD84A /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
 		3C74E6F99486108D3FDA5994 /* ArchiveAndDebTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveAndDebTool.swift; sourceTree = "<group>"; };
 		3DB22B3FB0D7E3F059CF2785 /* T-Sign.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "T-Sign.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		3EA62AB4479E4DD13729DCA4 /* BackgroundKeepAlive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundKeepAlive.swift; sourceTree = "<group>"; };
 		43A7DC8D5BAE90E90DCC51D1 /* T-SignTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = "T-SignTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 		449AE337222FFAAF7C986C45 /* TSignDefault@3x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "TSignDefault@3x.png"; sourceTree = "<group>"; };
 		5149E15EEF29A42C50449E2A /* WiFiUploaderServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WiFiUploaderServer.swift; sourceTree = "<group>"; };
+		5A568D41182F1FF3A8C7087C /* TSignShareExtension.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = TSignShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		5C96FFE46C6E58B20E9A6701 /* MobileProvisionParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileProvisionParser.swift; sourceTree = "<group>"; };
 		5CAB831FDA9E2121D4CCC5AC /* TSignDocumentPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TSignDocumentPicker.swift; sourceTree = "<group>"; };
+		687AE9CB7CE69F03F771C83E /* QuickInstallSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickInstallSheet.swift; sourceTree = "<group>"; };
 		6C4388063A2F9F42142BE46E /* SourcesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourcesView.swift; sourceTree = "<group>"; };
 		6DC8D31EC1D5077D18A06166 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		78D21B316CFD8542018DB62A /* MainTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainTabView.swift; sourceTree = "<group>"; };
@@ -101,6 +131,7 @@
 		E64913E5F09C8582DE322A35 /* CertificatesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CertificatesView.swift; sourceTree = "<group>"; };
 		EF60CDE0465681722D339D45 /* AppDetailSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDetailSheet.swift; sourceTree = "<group>"; };
 		F1F4DD2590997209AA22CEDB /* TSignEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TSignEngine.swift; sourceTree = "<group>"; };
+		F79B8E5318A86D3CB2381946 /* ShareLoopbackHTTPServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareLoopbackHTTPServer.swift; sourceTree = "<group>"; };
 		F94BB0B045651AC9F26A0349 /* TSignCyan@2x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "TSignCyan@2x.png"; sourceTree = "<group>"; };
 		FB1368EEDCEFE496702376DE /* TSignDark@3x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "TSignDark@3x.png"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -132,6 +163,7 @@
 			children = (
 				18F615D701F6C86FFEBD4CE2 /* BatchSignSheet.swift */,
 				0D511B4172D22DB5936E8BFB /* LibraryView.swift */,
+				687AE9CB7CE69F03F771C83E /* QuickInstallSheet.swift */,
 				34F5D87A440FC75F60F31D43 /* SigningStudioSheet.swift */,
 			);
 			path = Library;
@@ -142,6 +174,7 @@
 			children = (
 				3DB22B3FB0D7E3F059CF2785 /* T-Sign.app */,
 				43A7DC8D5BAE90E90DCC51D1 /* T-SignTests.xctest */,
+				5A568D41182F1FF3A8C7087C /* TSignShareExtension.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -151,6 +184,7 @@
 			children = (
 				C1E44A301A7716110A809058 /* T-Sign */,
 				4A7E07A35F952255A3BAE6B1 /* T-SignTests */,
+				7E20F2586FA8618B405DB372 /* TSignShareExtension */,
 				07E6CDEE45C378D92C444845 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -220,10 +254,19 @@
 			path = Crypto;
 			sourceTree = "<group>";
 		};
+		7E20F2586FA8618B405DB372 /* TSignShareExtension */ = {
+			isa = PBXGroup;
+			children = (
+				3A7957CDEFF6D2D691DDD84A /* ShareViewController.swift */,
+			);
+			path = TSignShareExtension;
+			sourceTree = "<group>";
+		};
 		91426F60AFDC872D135216D3 /* Server */ = {
 			isa = PBXGroup;
 			children = (
 				E0923F3880C59BBB193EB714 /* LocalOTAServer.swift */,
+				F79B8E5318A86D3CB2381946 /* ShareLoopbackHTTPServer.swift */,
 				5149E15EEF29A42C50449E2A /* WiFiUploaderServer.swift */,
 			);
 			path = Server;
@@ -344,10 +387,12 @@
 				3F175000FC7ED060EFC9B31C /* Sources */,
 				02911CA7F377EE55209F2070 /* Resources */,
 				1B1A59D6A143A278B72C454B /* Frameworks */,
+				964414B98CCBCEFDBF3A24B9 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				4D7E13E7B948F031951B766F /* PBXTargetDependency */,
 			);
 			name = "T-Sign";
 			packageProductDependencies = (
@@ -377,6 +422,24 @@
 			productReference = 43A7DC8D5BAE90E90DCC51D1 /* T-SignTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		9C8DC2D3FCD55910ED1FA4A5 /* TSignShareExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 574770F3449BE71B6DB221B1 /* Build configuration list for PBXNativeTarget "TSignShareExtension" */;
+			buildPhases = (
+				DE3E659A704A44B6543B717D /* Sources */,
+				78876A1D22615C710E24428A /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = TSignShareExtension;
+			packageProductDependencies = (
+			);
+			productName = TSignShareExtension;
+			productReference = 5A568D41182F1FF3A8C7087C /* TSignShareExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -387,6 +450,9 @@
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					462997ADCF7723474713B1AF = {
+						DevelopmentTeam = "";
+					};
+					9C8DC2D3FCD55910ED1FA4A5 = {
 						DevelopmentTeam = "";
 					};
 				};
@@ -411,6 +477,7 @@
 			projectRoot = "";
 			targets = (
 				462997ADCF7723474713B1AF /* T-Sign */,
+				9C8DC2D3FCD55910ED1FA4A5 /* TSignShareExtension */,
 				6D539B20169A224AAF1CB1DF /* T-SignTests */,
 			);
 		};
@@ -436,6 +503,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		78876A1D22615C710E24428A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DD15363C03E2A10B41BED59A /* TSignDefault@3x.png in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -457,6 +532,8 @@
 				94932200D53F04233D84BFE7 /* LocalOTAServer.swift in Sources */,
 				31B25226E9E1015744196730 /* MainTabView.swift in Sources */,
 				096F964F924B37CE89DE5DC0 /* MobileProvisionParser.swift in Sources */,
+				27B2B86E5F5335917090FD85 /* QuickInstallSheet.swift in Sources */,
+				5F045ABFCB8E989310626C20 /* ShareLoopbackHTTPServer.swift in Sources */,
 				B917F26F1D53E5A1EA222B40 /* SigningStudioSheet.swift in Sources */,
 				6F8C68CF446F50DD9C01AC1C /* SourceEngine.swift in Sources */,
 				A923B36879346C71A0E44920 /* SourcesView.swift in Sources */,
@@ -480,6 +557,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		DE3E659A704A44B6543B717D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				EB0B36C9EA5BF4B85289C3DB /* ShareLoopbackHTTPServer.swift in Sources */,
+				74A46DD219CC4D740DACE6F3 /* ShareViewController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -488,9 +574,38 @@
 			target = 462997ADCF7723474713B1AF /* T-Sign */;
 			targetProxy = 7C5ABDC520E43875BE86EC82 /* PBXContainerItemProxy */;
 		};
+		4D7E13E7B948F031951B766F /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 9C8DC2D3FCD55910ED1FA4A5 /* TSignShareExtension */;
+			targetProxy = 19DEFF9A4F168A964F0A894D /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		191B0B2DFBADF1C44C6DF7E3 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGN_IDENTITY = "";
+				CURRENT_PROJECT_VERSION = 5;
+				DEVELOPMENT_TEAM = "";
+				INFOPLIST_FILE = TSignShareExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 2.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.tsign.ios.ShareExtension;
+				PRODUCT_NAME = TSignShareExtension;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 		1B506721D3A3D8D884017511 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -567,13 +682,37 @@
 			};
 			name = Release;
 		};
+		363B3302398560A3ED7A6474 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGN_IDENTITY = "";
+				CURRENT_PROJECT_VERSION = 5;
+				DEVELOPMENT_TEAM = "";
+				INFOPLIST_FILE = TSignShareExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 2.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.tsign.ios.ShareExtension;
+				PRODUCT_NAME = TSignShareExtension;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
 		66224244E1F2C8107EAFC4FD /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGN_IDENTITY = "";
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				DEVELOPMENT_TEAM = "";
 				INFOPLIST_FILE = "T-Sign/Resources/Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -581,7 +720,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.1.1;
+				MARKETING_VERSION = 2.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.tsign.ios;
 				PRODUCT_NAME = "T-Sign";
 				SDKROOT = iphoneos;
@@ -595,7 +734,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGN_IDENTITY = "";
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				DEVELOPMENT_TEAM = "";
 				INFOPLIST_FILE = "T-Sign/Resources/Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -603,7 +742,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.1.1;
+				MARKETING_VERSION = 2.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.tsign.ios;
 				PRODUCT_NAME = "T-Sign";
 				SDKROOT = iphoneos;
@@ -697,6 +836,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		574770F3449BE71B6DB221B1 /* Build configuration list for PBXNativeTarget "TSignShareExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				363B3302398560A3ED7A6474 /* Debug */,
+				191B0B2DFBADF1C44C6DF7E3 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		7D5C9290B79CBF580CB0E6E1 /* Build configuration list for PBXNativeTarget "T-SignTests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

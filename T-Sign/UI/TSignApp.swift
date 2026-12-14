@@ -27,8 +27,16 @@ struct TSignApp: App {
     }
 }
 
+private struct RootCertPrompt: Identifiable {
+    let id = UUID()
+    let p12URL: URL
+    let provisionURL: URL
+    let hint: String?
+}
+
 private struct TSignRootView: View {
     @EnvironmentObject var store: WorkspaceStore
+    @EnvironmentObject var signer: TSignEngine
     @EnvironmentObject var sourceEngine: SourceEngine
     @EnvironmentObject var otaServer: LocalOTAServer
     @EnvironmentObject var updater: AppUpdateManager
@@ -39,6 +47,9 @@ private struct TSignRootView: View {
     @State private var isUnlocked: Bool = false
     @State private var selectedTab: Int = 0
     @State private var pendingOTAItem: LocalIPAItem?
+    @State private var quickInstallPayload: QuickInstallPayload?
+    @State private var studioItem: LocalIPAItem?
+    @State private var certPrompt: RootCertPrompt?
     @State private var alertMessage: String?
 
     var body: some View {
@@ -53,7 +64,11 @@ private struct TSignRootView: View {
                     authenticate()
                 }
             } else {
-                MainTabView(selectedTab: $selectedTab, pendingOTAItem: $pendingOTAItem)
+                MainTabView(
+                    selectedTab: $selectedTab,
+                    pendingOTAItem: $pendingOTAItem,
+                    quickInstallPayload: $quickInstallPayload
+                )
             }
         }
         .environment(\.tAppIOSPalette, palette)
@@ -83,6 +98,57 @@ private struct TSignRootView: View {
                 .environmentObject(otaServer)
                 .environment(\.tAppIOSPalette, palette)
         }
+        .sheet(item: $quickInstallPayload) { payload in
+            QuickInstallSheet(
+                payload: payload,
+                onOpenStudio: { item in
+                    selectedTab = 0
+                    quickInstallPayload = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                        studioItem = item
+                    }
+                },
+                onNonIPACompleted: { tabIndex, msg in
+                    selectedTab = tabIndex
+                    quickInstallPayload = nil
+                    alertMessage = msg
+                },
+                onNeedCertPassword: { p12URL, provisionURL, hint in
+                    selectedTab = 3
+                    quickInstallPayload = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                        certPrompt = RootCertPrompt(p12URL: p12URL, provisionURL: provisionURL, hint: hint)
+                    }
+                }
+            )
+            .environmentObject(store)
+            .environmentObject(signer)
+            .environmentObject(otaServer)
+            .environment(\.tAppIOSPalette, palette)
+        }
+        .sheet(item: $studioItem) { item in
+            SigningStudioSheet(item: item) { signedItem in
+                studioItem = nil
+                selectedTab = 0
+                if store.autoInstallAfterSign {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                        pendingOTAItem = signedItem
+                    }
+                }
+            }
+            .environmentObject(store)
+            .environmentObject(signer)
+            .environment(\.tAppIOSPalette, palette)
+        }
+        .sheet(item: $certPrompt) { prompt in
+            ImportCertSheet(
+                preselectedP12URL: prompt.p12URL,
+                preselectedProvisionURL: prompt.provisionURL,
+                initialHint: prompt.hint
+            )
+            .environmentObject(store)
+            .environment(\.tAppIOSPalette, palette)
+        }
         .alert("T-Sign", isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -108,13 +174,24 @@ private struct TSignRootView: View {
         if url.isFileURL {
             let ext = url.pathExtension.lowercased()
             let accessed = url.startAccessingSecurityScopedResource()
-            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            defer {
+                if accessed { url.stopAccessingSecurityScopedResource() }
+                if url.pathComponents.contains("Inbox") {
+                    try? FileManager.default.removeItem(at: url)
+                }
+            }
 
             if ext == "ipa" || ext == "tipa" {
+                let localCopy = TSignDocumentPicker.copyToTempSandbox(url, tempDir: store.tempDir)
+                defer { try? FileManager.default.removeItem(at: localCopy) }
                 do {
-                    let imported = try ArchiveAndDebTool.importIPA(from: url, into: store)
+                    let imported = try ArchiveAndDebTool.importIPA(from: localCopy, into: store)
                     selectedTab = 0
-                    alertMessage = L10n.t("Đã nhập \(imported.displayName) vào Thư viện.", "Imported \(imported.displayName) to Library.", lang: store.language)
+                    if store.autoInstallOnShare {
+                        quickInstallPayload = QuickInstallPayload(source: .localIPA(imported, autoStart: true))
+                    } else {
+                        alertMessage = L10n.t("Đã nhập \(imported.displayName) vào Thư viện.", "Imported \(imported.displayName) to Library.", lang: store.language)
+                    }
                 } catch {
                     alertMessage = error.localizedDescription
                 }
@@ -135,6 +212,14 @@ private struct TSignRootView: View {
                     try? FileManager.default.removeItem(at: localCopy)
                     selectedTab = 3
                     alertMessage = L10n.t("Đã nhập gói chứng chỉ \(cert.name).", "Imported cert pack \(cert.name).", lang: store.language)
+                } catch CertImportError.passwordRequiredForPack(let p12URL, let provisionURL) {
+                    try? FileManager.default.removeItem(at: localCopy)
+                    selectedTab = 3
+                    certPrompt = RootCertPrompt(
+                        p12URL: p12URL,
+                        provisionURL: provisionURL,
+                        hint: L10n.t("File .p12 cần mật khẩu — nhập mật khẩu bên dưới.", "This .p12 requires a password — enter it below.", lang: store.language)
+                    )
                 } catch {
                     try? FileManager.default.removeItem(at: localCopy)
                     selectedTab = 3
@@ -150,11 +235,33 @@ private struct TSignRootView: View {
             return
         }
 
-        guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
-        if let sourceParam = comps.queryItems?.first(where: { $0.name == "url" })?.value {
+        guard let deepLink = ShareDeepLinkParser.parse(url) else { return }
+        switch deepLink {
+        case .shareImport(let port, let token, let mode, let expectedCount):
+            selectedTab = 0
+            quickInstallPayload = QuickInstallPayload(
+                source: .shareTransfer(port: port, token: token, mode: mode, expectedCount: expectedCount)
+            )
+        case .openURL(let targetURL, let mode):
+            let ext = targetURL.pathExtension.lowercased()
+            if ext == "ipa" || ext == "tipa" {
+                selectedTab = 0
+                quickInstallPayload = QuickInstallPayload(
+                    source: .remoteIPAURL(targetURL, autoInstall: mode == .install)
+                )
+            } else {
+                selectedTab = 1
+                Task {
+                    let res = await sourceEngine.importSources(rawInput: targetURL.absoluteString, store: store)
+                    if res.added > 0 {
+                        alertMessage = L10n.t("Đã thêm \(res.added) nguồn mới.", "Added \(res.added) source(s).", lang: store.language)
+                    }
+                }
+            }
+        case .addSource(let rawSourceURL):
             selectedTab = 1
             Task {
-                let res = await sourceEngine.importSources(rawInput: sourceParam, store: store)
+                let res = await sourceEngine.importSources(rawInput: rawSourceURL, store: store)
                 if res.added > 0 {
                     alertMessage = L10n.t("Đã thêm \(res.added) nguồn mới.", "Added \(res.added) source(s).", lang: store.language)
                 }

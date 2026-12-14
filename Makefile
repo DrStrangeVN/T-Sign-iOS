@@ -2,7 +2,7 @@ DEVELOPER_DIR := /Applications/Xcode.app/Contents/Developer
 export DEVELOPER_DIR
 
 NAME := T-Sign
-VERSION := 2.1.1
+VERSION := 2.2.0
 SCHEME := T-Sign
 SIM_ID := 3C61A582-4CEF-4AB4-8336-1CAE5C7BD506
 DERIVED := $(CURDIR)/.build/DerivedData
@@ -42,6 +42,9 @@ ipa:
 	mkdir -p $(CURDIR)/build/Payload
 	cp -R "$(DERIVED)/Build/Products/Release-iphoneos/$(NAME).app" "$(CURDIR)/build/Payload/$(NAME).app"
 	chmod -R 0755 "$(CURDIR)/build/Payload/$(NAME).app"
+	if [ -d "$(CURDIR)/build/Payload/$(NAME).app/PlugIns" ]; then \
+		find "$(CURDIR)/build/Payload/$(NAME).app/PlugIns" -maxdepth 1 -name "*.appex" -exec codesign --force --sign - --timestamp=none {} \; ; \
+	fi
 	codesign --force --sign - --timestamp=none "$(CURDIR)/build/Payload/$(NAME).app"
 	ditto -c -k --sequesterRsrc --keepParent "$(CURDIR)/build/Payload" "$(CURDIR)/build/$(NAME)-$(VERSION).ipa"
 	cp "$(CURDIR)/build/$(NAME)-$(VERSION).ipa" "/Users/steven/Downloads/$(NAME)-$(VERSION).ipa"

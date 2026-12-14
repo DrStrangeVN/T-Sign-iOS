@@ -140,6 +140,34 @@ struct ToolsView: View {
 
                                 Rectangle().fill(palette.divider).frame(height: 0.5).padding(.leading, 54)
 
+                                Toggle(isOn: $store.autoInstallOnShare) {
+                                    TAppIOSSettingsRow(
+                                        icon: "bolt.fill",
+                                        iconColor: palette.accent,
+                                        title: L10n.t("Tự ký & Cài luôn khi mở IPA từ app khác", "Auto Quick-Install Shared IPAs", lang: store.language),
+                                        palette: palette,
+                                        showDivider: false
+                                    ) { EmptyView() }
+                                }
+                                .tint(palette.accent)
+                                .padding(.trailing, 14)
+
+                                Rectangle().fill(palette.divider).frame(height: 0.5).padding(.leading, 54)
+
+                                Toggle(isOn: $store.autoTriggerITMSPrompt) {
+                                    TAppIOSSettingsRow(
+                                        icon: "arrow.down.app.fill",
+                                        iconColor: Color(tAppHex: 0x0EA5E9),
+                                        title: L10n.t("Tự động bật hộp thoại cài đặt iOS", "Auto-Trigger iOS Install Prompt", lang: store.language),
+                                        palette: palette,
+                                        showDivider: false
+                                    ) { EmptyView() }
+                                }
+                                .tint(palette.accent)
+                                .padding(.trailing, 14)
+
+                                Rectangle().fill(palette.divider).frame(height: 0.5).padding(.leading, 54)
+
                                 Toggle(isOn: $store.keepAliveEnabled) {
                                     TAppIOSSettingsRow(
                                         icon: "waveform",

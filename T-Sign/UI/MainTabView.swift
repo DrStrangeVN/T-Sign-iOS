@@ -12,10 +12,11 @@ struct MainTabView: View {
 
     @Binding var selectedTab: Int
     @Binding var pendingOTAItem: LocalIPAItem?
+    @Binding var quickInstallPayload: QuickInstallPayload?
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            LibraryView(selectedTab: $selectedTab, pendingOTAItem: $pendingOTAItem)
+            LibraryView(selectedTab: $selectedTab, pendingOTAItem: $pendingOTAItem, quickInstallPayload: $quickInstallPayload)
                 .tabItem {
                     Label(L10n.t("Thư viện", "Library", lang: store.language), systemImage: "shippingbox.fill")
                 }

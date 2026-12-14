@@ -51,8 +51,8 @@ targets:
         INFOPLIST_FILE: T-Sign/Resources/Info.plist
         PRODUCT_BUNDLE_IDENTIFIER: com.tsign.ios
         PRODUCT_NAME: T-Sign
-        MARKETING_VERSION: "2.1.1"
-        CURRENT_PROJECT_VERSION: "4"
+        MARKETING_VERSION: "2.2.0"
+        CURRENT_PROJECT_VERSION: "5"
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGN_IDENTITY: ""
@@ -64,6 +64,33 @@ targets:
         product: OpenSSL
       - package: ZIPFoundation
         product: ZIPFoundation
+      - target: TSignShareExtension
+        embed: true
+        codeSign: false
+
+  TSignShareExtension:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: TSignShareExtension
+        excludes:
+          - "Info.plist"
+      - path: T-Sign/Core/Server/ShareLoopbackHTTPServer.swift
+      - path: T-Sign/Resources/TSignDefault@3x.png
+    settings:
+      base:
+        INFOPLIST_FILE: TSignShareExtension/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: com.tsign.ios.ShareExtension
+        PRODUCT_NAME: TSignShareExtension
+        MARKETING_VERSION: "2.2.0"
+        CURRENT_PROJECT_VERSION: "5"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGN_IDENTITY: ""
+        DEVELOPMENT_TEAM: ""
 
   T-SignTests:
     type: bundle.unit-test

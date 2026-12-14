@@ -37,6 +37,12 @@ public final class WorkspaceStore: ObservableObject {
     @Published public var autoInstallAfterSign: Bool = true {
         didSet { UserDefaults.standard.set(autoInstallAfterSign, forKey: "tsign.autoInstall") }
     }
+    @Published public var autoInstallOnShare: Bool = true {
+        didSet { UserDefaults.standard.set(autoInstallOnShare, forKey: "tsign.autoInstallOnShare") }
+    }
+    @Published public var autoTriggerITMSPrompt: Bool = true {
+        didSet { UserDefaults.standard.set(autoTriggerITMSPrompt, forKey: "tsign.autoTriggerITMSPrompt") }
+    }
     @Published public var autoCheckUpdates: Bool = true {
         didSet { UserDefaults.standard.set(autoCheckUpdates, forKey: "tsign.autoCheckUpdates") }
     }
@@ -121,6 +127,12 @@ public final class WorkspaceStore: ObservableObject {
         }
         if UserDefaults.standard.object(forKey: "tsign.autoInstall") != nil {
             autoInstallAfterSign = UserDefaults.standard.bool(forKey: "tsign.autoInstall")
+        }
+        if UserDefaults.standard.object(forKey: "tsign.autoInstallOnShare") != nil {
+            autoInstallOnShare = UserDefaults.standard.bool(forKey: "tsign.autoInstallOnShare")
+        }
+        if UserDefaults.standard.object(forKey: "tsign.autoTriggerITMSPrompt") != nil {
+            autoTriggerITMSPrompt = UserDefaults.standard.bool(forKey: "tsign.autoTriggerITMSPrompt")
         }
         if UserDefaults.standard.object(forKey: "tsign.autoCheckUpdates") != nil {
             autoCheckUpdates = UserDefaults.standard.bool(forKey: "tsign.autoCheckUpdates")
