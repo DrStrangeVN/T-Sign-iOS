@@ -1,104 +1,97 @@
-# T-Sign v2.2.0 — Pro On-Device iOS IPA Signer, Share Extension & Self-OTA Store
+# T-Sign v2.3.0 — Pro On-Device iOS IPA Signer, Semi-Local OTA & Self-Updater
 
-**T-Sign** là ứng dụng ký và cài đặt ứng dụng iOS trực tiếp trên thiết bị (on-device IPA signer & multi-source app store), tổng hợp toàn bộ tính năng mạnh nhất từ **LCSign 1.5**, **Feather**, **KSign**, **ESign** và **AltStore/SideStore** trên nền giao diện **Apple Inset-Grouped & Borderless Porcelain/Midnight** chuẩn iOS, hỗ trợ iOS 17+ và Liquid Glass trên iOS 26.
-
----
-
-## Tính năng mới ở v2.2.0 (Share Extension & Cài Luôn 1 Chạm)
-
-- **Native iOS Share Extension (`TSignShareExtension.appex`)**: xuất hiện trực tiếp trong **Share Sheet** của Files, Telegram, Zalo, Safari cho mọi `.ipa`, `.tipa`, `.zip`, `.ksign`, `.p12`, `.mobileprovision`, `.deb`, `.dylib` hoặc link tải `.ipa`/repo. Truyền tệp qua cầu nối HTTP `127.0.0.1` phân mảnh bộ nhớ thấp, không cần App Group Entitlement riêng.
-- **Sửa triệt để Open-In / "Mở bằng T-Sign"**: cập nhật `LSSupportsOpeningDocumentsInPlace = false`, `LSHandlerRank = Default` và bổ sung UTI `.tipa` để iOS luôn hiện tùy chọn mở bằng T-Sign và tự sao chép tệp vào Sandbox an toàn.
-- **Luồng "Ký & Cài luôn" 1 chạm (`QuickInstallSheet`)**: tự nhận file vừa chia sẻ hoặc tải link từ Share Sheet → tự ký bằng chứng chỉ đang chọn (hoặc Ad-Hoc nếu chưa có chứng chỉ) → bật `LocalOTAServer` HTTPS → **tự kích hoạt hộp thoại cài đặt iOS (`itms-services://`)** ngay khi sẵn sàng. Thêm nút **Cài luôn** ngay trên từng dòng trong Thư viện và tùy chọn bật/tắt trong Cài đặt.
-
-## Tính năng ở v2.1.1 (P12 OpenSSL 3 Fix & 3D Frosted AppIcon)
-
-- **Vá triệt để lỗi mã `-26275` khi nhập `.p12` / `.zip` mới**: bổ sung xác thực PKCS#12 trực tiếp bằng **OpenSSL 3.x** (`default` + `legacy` provider cùng hoạt động), hỗ trợ hoàn hảo cả file `.p12` dùng PBES2/AES-256-CBC/SHA-256 hiện đại lẫn RC2/3DES truyền thống.
-- **Đọc mật khẩu `pass.txt` thông minh & Hiện/Ẩn mật khẩu**: tự tách mật khẩu từ các định dạng `Password: 1`, `Mật khẩu: ...`, `pw = "..."` bên trong gói `.zip`/`.ksign`, và thêm nút mắt hiện/ẩn mật khẩu trong `ImportCertSheet`.
-- **Bộ 4 App Icon Kính Mờ 3D mới (Ocean · Dark · Porcelain · Cyan)**: thiết kế lại hoàn toàn theo phong cách thủy tinh mờ 3D đa lớp (chiếu sáng 315° với viền specular) hiển thị trực tiếp bản xem trước trong Cài đặt.
-
-## Tính năng ở v2.1.0 (Hotfix Picker & 5-Tab Overhaul)
-
-- **Sửa triệt để lỗi chọn chứng chỉ & file `.zip` trên iPhone/iPad thật**: thay thế `.fileImporter` của SwiftUI bằng `UIDocumentPickerViewController` nguyên bản (`TSignDocumentPicker`), bật `UISupportsDocumentBrowser` và khai báo đầy đủ `UTImportedTypeDeclarations` cho `.p12`, `.pfx`, `.mobileprovision`, `.zip`, `.ksign`, `.esigncert`, `.ipa`, `.tipa`, `.deb`, `.dylib`.
-- **Nhập gói chứng chỉ thông minh**: tự lọc bỏ `__MACOSX`, thử danh sách mật khẩu phổ biến (`""`, `"1"`, `"123456"`, `"applep12.com"`, `"applep12"`) hoặc tự mở `ImportCertSheet` điền sẵn đường dẫn `.p12` + `.mobileprovision` để nhập mật khẩu tuỳ chỉnh, không bao giờ lỗi im lặng.
-- **Tối ưu giao diện chuẩn LCSign 1.5**: tái cấu trúc thành **5 tab rõ ràng** (`Thư viện` · `Kho nguồn` · `Tệp` · `Chứng chỉ` · `Cài đặt`), dùng `NavigationStack` lớn + `.searchable` gốc của iOS, xoá bỏ các tiêu đề cồng kềnh và thanh tìm kiếm nổi chắn màn hình.
-
-## Tính năng cốt lõi từ v2.0.0
-
-### 1. Tự Cập Nhật Qua OTA Ngay Trong Ứng Dụng (Self-OTA Auto-Updater)
-- Tự động kiểm tra bản phát hành mới từ **GitHub Releases API** (`DrStrangeVN/T-Sign-iOS`) và **`app-repo.json`**, kèm thông báo đẩy cục bộ (`UNUserNotificationCenter`) khi có phiên bản mới.
-- **Cập nhật 1 chạm**: tải trực tiếp `T-Sign-x.y.z.ipa` với thanh tiến trình thời gian thực → tự ký (Ad-Hoc hoặc chứng chỉ `.p12`) giữ nguyên Bundle ID hiện tại → mở `LocalOTAServer` HTTPS & kích hoạt `itms-services://` cài đè ngay trên thiết bị, hỗ trợ **Bỏ qua phiên bản** hoặc **Tải IPA / Share**.
-
-### 2. Kho Nguồn 17+ Repo Chuẩn & Tự Động Bắt Cập Nhật App Đã Cài
-- **17 nguồn hợp lệ cài sẵn** đã kiểm chứng live (T-Sign Official, AltStore Official, SideStore Official, SideStore Community Picks, Feather Official, KSign Official, Quantum Source, Quantum Source++, swaggyP36000 IPA Library, WuXu's Complete Library, YTLitePlus Official, UTM, Provenance, OatmealDome DolphiniOS, DriftyWinds, RandomSource, iSH).
-- **News Carousel & Lọc/Sắp xếp thông minh**: thanh tin tức từ nguồn, chip lọc theo danh mục, sắp xếp theo Tên / Ngày / Phiên bản, đánh dấu **Yêu thích** và **Quick Recommended Directory**.
-- **Installed App Update Matcher**: đối chiếu các `.ipa` trong Thư viện với toàn bộ kho nguồn theo `SemVer`, tự gắn badge số lượng cập nhật lên tab Thư viện.
-- **Universal Source Importer**: hỗ trợ JSON AltStore/Feather/KSign/Scarlet, nhập nhiều link cùng lúc, giải mã `source[...]` (Base64 & raw) của ESign, hoặc dán trực tiếp nội dung JSON.
-
-### 3. Web IPA Sniffer Browser & Turbo Download Manager
-- **Web IPA Sniffer (`WKWebView`)**: duyệt web trực tiếp trong app với bookmark nhanh, thanh tiến trình và bộ ngửi file tự động bắt các link `.ipa`, `.tipa`, `.deb`, `.dylib`, `.zip`, `.ksign`, `.p12`, `.mobileprovision` đẩy thẳng vào `TurboDownloadManager`.
-- **Turbo Download Manager**: tải song song nhiều kết nối, hiển thị tốc độ MB/s thời gian thực, hỗ trợ Tạm dừng / Tiếp tục / Huỷ, kiểm tra SHA-256 và **Tải & Ký ngay 1 chạm**.
-
-### 4. Phòng Ký Zsign 4 Tab Chuyên Sâu (`SigningStudioSheet`)
-- **4 tab có tổ chức**: `Cơ bản` · `Info.plist` · `PlugIns & Dylib` · `Nâng cao`.
-- **Clone App 1 chạm**: nhân bản ứng dụng với hậu tố Bundle ID riêng và huy hiệu số (`Signal Cyan`) đè trực tiếp lên App Icon.
-- **Bảo vệ PPQ**: bật hậu tố chống trùng Bundle ID Apple Developer (`.ppq.<suffix>` tuỳ chỉnh hoặc ngẫu nhiên).
-- **Info.plist & Tweak Injection**: trình chỉnh sửa Key-Value (`String`/`Bool`/`Int`), Custom URL Schemes, ép giao diện Light/Dark (`UIUserInterfaceStyle`), tương thích Liquid Glass (`UIDesignRequiresCompatibility`), Document Browser, ATS Arbitrary Loads, tắt/xoá từng `.appex` trong `PlugIns`, đổi dylib install path (`CydiaSubstrate` → `@rpath`), xuất framework nhúng ra Tweak Vault, kiểm tra kiến trúc Mach-O (`arm64` / FAT) và nhúng **Custom Entitlements XML**.
-- **Nén IPA tuỳ chọn** (`Không nén` / `Nhanh` / `Mặc định` / `Tối đa`) và **Signing Defaults** cấu hình sẵn cho mọi lần ký.
-
-### 5. Trình Quản Lý Chứng Chỉ & File Manager Pro
-- **1-Tap Cert Pack Importer**: nhập trực tiếp gói chứng chỉ `.zip` / `.ksign` / `.esigncert` (hỗ trợ cả mở từ Files / Share Sheet), tự động tìm `.p12`, `.mobileprovision` và đọc `password.txt` / `pass.txt`.
-- **UDID Helper & Apple OCSP Check**: phân tích chi tiết loại profile (`Development` / `Ad-Hoc` / `Distribution`), tóm tắt Entitlements, danh sách UDID, thông báo nhắc trước khi chứng chỉ hết hạn và kiểm tra thu hồi trực tiếp qua `Zsign.checkRevokage`.
-- **File Manager Pro**: tạo thư mục, đổi tên, giải nén `.zip` / `.ipa` / `.deb`, nén `.zip`, QuickLook, **Plist XML/Binary Editor** (chỉnh sửa & lưu giữ nguyên định dạng Binary Plist), **Hex Viewer**, xem console log (`Logs/tsign.log`) và quản lý dung lượng từng kho lưu trữ.
-
-### 6. Máy Chủ OTA HTTPS Cục Bộ & Wi-Fi Uploader
-- **Local HTTPS OTA Server (`Network.framework` TLS + `backloop.dev` hoặc chứng chỉ TLS tuỳ chỉnh)**: phát `manifest.plist` & stream `.ipa` hỗ trợ HTTP `Range`, cài thẳng bằng `itms-services://`, hỗ trợ đổi cổng OTA và chia sẻ QR trong mạng LAN.
-- **4 chế độ giao diện**: `Sáng (Porcelain)` · `Tối (Midnight)` · `Đen (Pure OLED)` · `Hệ thống`, thanh tìm kiếm `.searchable` gốc của iOS, song ngữ **Tiếng Việt / English**, đổi 4 App Icon, khoá **Face ID**.
+**T-Sign** là ứng dụng ký và cài đặt ứng dụng iOS trực tiếp trên thiết bị (on-device IPA signer & multi-source app store), kết hợp các công nghệ ký IPA và OTA tiên tiến nhất từ **LCSign 1.5**, **Feather**, **KSign**, **ESign** và **AltStore/SideStore** trên nền giao diện **Apple Inset-Grouped & Borderless Porcelain/Midnight** chuẩn iOS 17+ / iOS 26 Liquid Glass.
 
 ---
 
-## So sánh nhanh với LCSign / Feather / KSign
+## Tính năng mới ở v2.3.0 (Vá Tận Gốc Lỗi Cài IPA, Mach-O Patcher & Hiệu Năng Toàn Diện)
 
-| Tính năng | LCSign | Feather | KSign | **T-Sign v2.2.0** |
+### 1. Vendored Patched `Zsign` (`Packages/Zsign`) — Vá Tận Gốc Lỗi Ký & Cài IPA
+- **Vá lỗi mất `embedded.mobileprovision` khi ký**: khắc phục lỗi mâu thuẫn hai chiều trong `claration/zsign@c4ba9da` (khiến `embedded.mobileprovision` bị bỏ qua hoặc xóa sai khi `removeProvision == false`) và vá crash do `completionHandler == nil`.
+- **Kiểm tra bất biến hậu ký (Post-Sign Invariant)**: xác nhận ngay sau khi ký rằng `embedded.mobileprovision` tồn tại trong `.app` và đã được băm hợp lệ bên trong `_CodeSignature/CodeResources`, đồng thời mở rộng `application-identifier` tường minh cho cả ứng dụng chính lẫn các `PlugIns/*.appex`.
+
+### 2. Semi-Local HTTP OTA (Mặc Định) & Local HTTPS CA Chain
+- **Semi-Local HTTP OTA mặc định (chuẩn Feather / KSign)**: tạo `manifest.plist` qua HTTPS relay (`api.palera.in/genPlist`) và stream `.ipa` trực tiếp từ máy chủ HTTP cục bộ tốc độ tối đa — loại bỏ hoàn toàn lỗi hết hạn chứng chỉ TLS loopback (`backloop.dev`).
+- **Chuẩn hoá giao thức OTA**: hỗ trợ đầy đủ HTTP `HEAD`, `Range` (`206 Partial Content` / `416 Range Not Satisfiable`), URL encoding nghiêm ngặt, mở cài đặt mượt qua **`SFSafariViewController` nội bộ** và hiển thị **Live Trace Log** theo thời gian thực.
+- **Vá triệt để Local HTTPS OTA**: tự động loại bỏ tiền tố wildcard `*.` trên hostname loopback (`sanitizeLoopbackDomain`), giữ nguyên chuỗi **Intermediate CA** khi tạo PKCS#12 (`convertPEMToPKCS12`), cảnh báo hết hạn chứng chỉ TLS và hỗ trợ làm mới/nhập `.p12` tuỳ chỉnh.
+
+### 3. `MachOPatcher` Thuần Swift (iOS 26+ & Keychain Fix)
+- **Fixup slice `arm64e` (Chống crash iOS 26+)**: tự động vá cờ `CPU_SUBTYPE_LIB64` trên binary FAT32 / FAT64 / thin `arm64e` để tránh lỗi `dyld` khi chạy ứng dụng cũ trên iOS 26+.
+- **Liquid Glass Control (`SDK 26 Patch` & `Compat Mode`)**: hỗ trợ bật ép Liquid Glass bằng cách nâng trường SDK trong `LC_BUILD_VERSION` lên `26.0`, hoặc tắt tương thích qua `UIDesignRequiresCompatibility`.
+- **Entitlements Merging**: trích xuất trực tiếp entitlements nhúng sẵn trong binary và hợp nhất an toàn với `.mobileprovision` để giữ `Keychain Access Groups` và các quyền nhạy cảm.
+
+### 4. Chế Độ Chỉ Sửa IPA (Modify-Only), Tweak `.bundle`/`.appex` & Bulk Install
+- **Chế độ `Chỉ sửa IPA (Không ký)` (`Modify-Only`)**: chỉnh sửa `Info.plist`, Icon, PlugIns, Tweak và đóng gói lại `.ipa` vào mục **Chưa ký** mà không chạy ký chữ ký mã và không tự bật hộp thoại cài OTA.
+- **Đồng bộ sâu PlugIns & `.lproj`**: tự cập nhật Bundle ID đồng bộ cho `PlugIns/*.appex` và sửa tên hiển thị trong các tệp ngôn ngữ `.lproj/InfoPlist.strings`.
+- **Tiêm Tweak mở rộng**: hỗ trợ `.dylib`, `.deb` (giải nén an toàn GNU `@LongLink` & chống path traversal), `.framework` và `.bundle`; hỗ trợ tiêm vào `PlugIns/*.appex` và tự động viết lại đường dẫn `@rpath` của `CydiaSubstrate` trên cả binary chính lẫn tweak.
+- **Bulk Install Queue (`BulkInstallSheet`)**: chọn nhiều IPA đã ký trong Thư viện để cài đặt lần lượt qua hàng đợi OTA.
+
+### 5. Self-OTA Auto-Updater Chuẩn Bảo Mật (SHA-256 + 3 Chiến Lược)
+- Tải bản phát hành bằng `URLSessionDownloadDelegate` streaming trực tiếp xuống đĩa (không chiếm RAM), **kiểm tra toàn vẹn SHA-256** theo `app-repo.json`, và hỗ trợ **3 chiến lược cập nhật**:
+  1. **Cập nhật đè qua OTA** (giữ nguyên dữ liệu & Bundle ID)
+  2. **Cài song song** (đổi Bundle ID mới để chạy bản thử nghiệm song song)
+  3. **Tải & Chia sẻ IPA** (xuất thẳng cho TrollStore / công cụ cài ngoài)
+
+### 6. Kiến Trúc Hiệu Năng Không Chặn UI
+- **`AppIconCache` & `QRCodeGenerator`**: giải mã ảnh icon ở background bằng `preparingForDisplay()`, cache hai tầng (`NSCache` + `URLCache` 180MB) và dùng chung `CIContext` cho mã QR.
+- **Nhập tệp & gói chứng chỉ hoàn toàn Off-Main**: `importIPAAsync` và `importCertificatePackAsync` quét trước central directory của ZIP (`ZIPFoundation.Archive`), giải nén chọn lọc và xác thực OpenSSL `.p12` ngoài Main Thread — loại bỏ giật khung hình khi chọn file `.zip`/`.ipa` dung lượng lớn.
+- **Streaming `WiFiUploaderServer` & `BackgroundKeepAlive`**: ghi luồng upload thẳng xuống tệp tạm theo chunk, không giữ hàng trăm MB trong bộ nhớ; đồng bộ nguồn tiến triển (progressive multi-source sync) và giữ tiến trình nền sạch ngoài Main Thread.
+
+---
+
+## Các Nền Tảng Đã Hoàn Thiện Từ v2.0 → v2.2
+
+- **Native iOS Share Extension (`TSignShareExtension.appex`) & Open-In chuẩn iOS**: xuất hiện trong Share Sheet của Files, Telegram, Zalo, Safari; truyền tệp qua cầu nối HTTP `127.0.0.1` (`ShareLoopbackHTTPServer`) không cần App Group Entitlement; cấu hình `LSSupportsOpeningDocumentsInPlace = false`, `LSHandlerRank = Default` và UTI `.tipa`.
+- **Luồng "Ký & Cài luôn" 1 chạm (`QuickInstallSheet`)**: nhận tệp → ký tự động → bật OTA → mở hộp thoại cài đặt iOS ngay lập tức.
+- **OpenSSL 3.x PBES2 `.p12` Fix & Smart `pass.txt`**: hỗ trợ cả PBES2/AES-256-CBC/SHA-256 lẫn RC2/3DES (`default` + `legacy` provider), tự đọc mật khẩu `Password: ...` / `Mật khẩu: ...`, kèm kiểm tra khớp giữa `.p12` và `.mobileprovision` + kiểm tra thu hồi Apple OCSP.
+- **Giao diện 5 Tab chuẩn iOS (`Thư viện` · `Kho nguồn` · `Tệp` · `Chứng chỉ` · `Cài đặt`)**: sử dụng `UIDocumentPickerViewController` nguyên bản (`TSignDocumentPicker`), `.searchable` gốc, 4 chế độ màu (`Porcelain` · `Midnight` · `Pure OLED` · `Hệ thống`), bộ 4 App Icon Kính Mờ 3D (`Ocean` · `Dark` · `Porcelain` · `Cyan`), song ngữ Việt/Anh và khóa Face ID.
+- **Kho Nguồn 17+ Repo Chuẩn + Web IPA Sniffer + File Manager Pro**: tự phát hiện cập nhật app đã cài (`SemVer`), trình duyệt bắt link `.ipa`/`.deb`/`.zip`, tải đa luồng `TurboDownloadManager`, chỉnh sửa Plist XML/Binary, Hex Viewer và xem log trực tiếp.
+
+---
+
+## So Sánh Tính Năng (v2.3.0)
+
+| Tính năng | LCSign | Feather | KSign | **T-Sign v2.3.0** |
 |---|:---:|:---:|:---:|:---:|
-| Native Share Extension (`Open In` + 1-Tap Sign & Install) | ✓ | — | — | **✓ (Tối ưu 1 chạm)** |
-| Zsign + OpenSSL On-device Signing | ✓ | ✓ | ✓ | **✓** |
-| Self-OTA Auto-Updater (`app-repo.json` + Releases) | — | — | — | **✓** |
-| Local TLS OTA + Custom `.p12` Domain/Port + QR LAN | ✓ | ✓ | ✓ | **✓** |
-| 17+ Repo Sources + Installed App Update Matcher | Giới hạn | ✓ | ✓ | **✓ (Hợp nhất)** |
-| Web IPA Sniffer Browser (`WKWebView`) | ✓ | — | — | **✓** |
-| 1-Tap `.zip`/`.ksign` Cert Pack Auto-Import | ✓ | ✓ | ✓ | **✓** |
-| PPQ Protection + Clone App Icon Badge | ✓ | ✓ | ✓ | **✓** |
-| Custom `Info.plist` KV + Per-PlugIn Toggle + Entitlements | ✓ | ✓ | Giới hạn | **✓** |
-| File Manager Pro (Editable Plist + Hex Viewer + ZIP/DEB) | ✓ | — | — | **✓** |
-| Batch Signing + Wi-Fi Uploader + Storage Breakdown | ✓ | — | Giới hạn | **✓** |
+| Vendored Patched Zsign (`embedded.mobileprovision` + Invariant Check) | ✓ | ✓ | ✓ | **✓ (Đã vá tận gốc)** |
+| Semi-Local HTTP OTA (Mặc định) + Local HTTPS CA Chain + HEAD/Range | Giới hạn | ✓ | ✓ | **✓ (Cả 2 chế độ)** |
+| Mach-O `arm64e` Fixup + SDK 26 Liquid Glass + Entitlements Merging | — | Một phần | Một phần | **✓ (Thuần Swift)** |
+| Chế độ `Modify-Only` + Đồng bộ PlugIns/`.lproj` + `.bundle`/`.appex` Tweak | Một phần | Một phần | Giới hạn | **✓ (Đầy đủ)** |
+| Native Share Extension (`127.0.0.1` Bridge) + 1-Tap Quick Install | ✓ | — | — | **✓** |
+| Bulk Install Queue + Batch Signing | Giới hạn | — | Giới hạn | **✓** |
+| Self-OTA Auto-Updater (SHA-256 + 3 Chiến lược) | — | — | — | **✓** |
+| 17+ Repo Sources + Installed App Update Matcher + Web IPA Sniffer | Một phần | ✓ | ✓ | **✓ (Hợp nhất)** |
+| Async Off-Main `.zip`/`.ksign` Cert Pack + OpenSSL 3 PBES2 + OCSP | ✓ | ✓ | ✓ | **✓ (Off-Main)** |
+| File Manager Pro (Binary/XML Plist Editor + Hex Viewer + ZIP/DEB) | ✓ | — | — | **✓** |
+| Off-Main `AppIconCache` + Streaming Wi-Fi Uploader | — | Một phần | — | **✓** |
 
 ---
 
-## Cài đặt bản `.ipa` lên iPhone / iPad
+## Cài Đặt Bản `.ipa` Lên iPhone / iPad
 
-Tải file `T-Sign-2.2.0.ipa` từ mục [Releases](../../releases/tag/v2.2.0) hoặc thêm repo chính thức vào T-Sign/AltStore/Feather:
+Tải file `T-Sign-2.3.0.ipa` từ mục [Releases](../../releases/tag/v2.3.0) hoặc thêm repo chính thức vào T-Sign / AltStore / Feather:
 `https://raw.githubusercontent.com/DrStrangeVN/T-Sign-iOS/main/app-repo.json`
 
-1. **TrollStore** (Khuyên dùng nếu thiết bị hỗ trợ): mở `T-Sign-2.2.0.ipa` bằng TrollStore để cài đặt vĩnh viễn không cần gia hạn.
+1. **TrollStore** (Khuyên dùng nếu thiết bị hỗ trợ): mở `T-Sign-2.3.0.ipa` bằng TrollStore để cài đặt vĩnh viễn.
 2. **Chứng chỉ Apple Developer (`.p12` + `.mobileprovision`)**: ký bằng Sideloadly, Feather, ESign hoặc dịch vụ ký trực tuyến.
 3. **Apple ID miễn phí (7 ngày)**: cài qua **AltStore**, **SideStore** hoặc **Sideloadly** trên macOS/Windows.
-4. **Cập nhật từ bản cũ**: vào tab **Cài đặt → Tự cập nhật OTA** để tải và tự ký bản v2.2.0 ngay trên máy.
+4. **Cập nhật từ bản cũ**: vào tab **Cài đặt → Tự cập nhật OTA** để tải, kiểm tra SHA-256 và cài bản v2.3.0 ngay trên máy.
 
 ---
 
-## Tự build từ mã nguồn (macOS + Xcode)
+## Tự Build Từ Mã Nguồn (macOS + Xcode)
 
 ```bash
 brew install xcodegen
 git clone https://github.com/DrStrangeVN/T-Sign-iOS.git
 cd T-Sign-iOS
 make certs    # Tải chứng chỉ TLS loopback từ backloop.dev
-make project  # Sinh T-Sign.xcodeproj bằng XcodeGen
-make test     # Chạy 18 unit test trên iOS Simulator
-make ipa      # Đóng gói build/T-Sign-2.2.0.ipa
+make project  # Sinh T-Sign.xcodeproj bằng XcodeGen (dùng Packages/Zsign nội bộ)
+make test     # Chạy 35+ unit test trên iOS Simulator
+make ipa      # Đóng gói build/T-Sign-2.3.0.ipa (arm64 app + Share Extension)
 ```
 
 ---
 
-## Giấy phép & Ghi nhận
-- Xây dựng với [claration/zsign](https://github.com/claration/zsign), [ZIPFoundation](https://github.com/weichsel/ZIPFoundation), [OpenSSL](https://github.com/krzyzanowskim/OpenSSL) và chứng chỉ loopback TLS từ [backloop.dev](https://backloop.dev).
+## Giấy Phép & Ghi Nhận
+- Xây dựng với vendored patched [Zsign](Packages/Zsign) (dựa trên [claration/zsign](https://github.com/claration/zsign)), [ZIPFoundation](https://github.com/weichsel/ZIPFoundation), [OpenSSL](https://github.com/krzyzanowskim/OpenSSL) và chứng chỉ loopback TLS từ [backloop.dev](https://backloop.dev).

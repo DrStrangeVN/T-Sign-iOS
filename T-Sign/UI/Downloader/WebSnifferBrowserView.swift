@@ -12,12 +12,21 @@ struct WebSnifferBrowserView: View {
     @StateObject private var model = WebSnifferModel()
     @State private var urlInput: String = "https://github.com"
     @State private var sniffedMessage: String?
+    @State private var pendingSniffedFile: SniffedDownloadCandidate?
+    @State private var isDesktopMode: Bool = false
+
+    struct SniffedDownloadCandidate: Identifiable {
+        let id = UUID()
+        let url: URL
+        let suggestedFileName: String
+    }
 
     private let bookmarks: [(title: String, url: String)] = [
         ("GitHub", "https://github.com"),
         ("Decrypt.day", "https://decrypt.day"),
         ("iOSGods", "https://app.iosgods.com"),
         ("AltStore", "https://altstore.io"),
+        ("Feather", "https://github.com/khcrysalis/Feather/releases"),
         ("UTM", "https://getutm.app")
     ]
 
@@ -86,8 +95,8 @@ struct WebSnifferBrowserView: View {
                     .padding(.vertical, 8)
                     .background(palette.canvas)
 
-                    WebSnifferContainer(model: model) { detectedURL in
-                        handleSniffedDownload(detectedURL)
+                    WebSnifferContainer(model: model, isDesktopMode: isDesktopMode) { detectedURL, suggestedName in
+                        pendingSniffedFile = SniffedDownloadCandidate(url: detectedURL, suggestedFileName: suggestedName)
                     }
                     .onChange(of: model.currentURLString) { _, newValue in
                         if !newValue.isEmpty {
@@ -125,13 +134,37 @@ struct WebSnifferBrowserView: View {
                             .disabled(!model.canGoForward)
                     }
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        isDesktopMode.toggle()
+                        model.setDesktopUserAgent(isDesktopMode)
+                    } label: {
+                        Image(systemName: isDesktopMode ? "desktopcomputer" : "iphone")
+                            .foregroundStyle(isDesktopMode ? palette.accent : palette.secondaryText)
+                    }
+                }
+            }
+            .alert(
+                L10n.t("Phát hiện tệp tải về", "Downloadable File Detected", lang: store.language),
+                isPresented: Binding(get: { pendingSniffedFile != nil }, set: { if !$0 { pendingSniffedFile = nil } }),
+                presenting: pendingSniffedFile
+            ) { item in
+                Button(L10n.t("Tải về Thư viện", "Download to Library", lang: store.language)) {
+                    handleSniffedDownload(item.url, fileName: item.suggestedFileName)
+                    pendingSniffedFile = nil
+                }
+                Button(L10n.t("Huỷ", "Cancel", lang: store.language), role: .cancel) {
+                    pendingSniffedFile = nil
+                }
+            } message: { item in
+                Text("\(item.suggestedFileName)\n\(item.url.host ?? item.url.absoluteString)")
             }
         }
     }
 
-    private func handleSniffedDownload(_ url: URL) {
-        let name = url.lastPathComponent.isEmpty ? "Download" : url.lastPathComponent
-        let ext = url.pathExtension.lowercased()
+    private func handleSniffedDownload(_ url: URL, fileName: String) {
+        let name = fileName.isEmpty ? (url.lastPathComponent.isEmpty ? "Download.ipa" : url.lastPathComponent) : fileName
+        let ext = URL(fileURLWithPath: name).pathExtension.lowercased()
         downloader.enqueue(title: name, subtitle: url.host ?? "Web", url: url)
         store.appendLog("Sniffer", "Bắt link tải .\(ext): \(name)", level: .success)
         withAnimation {
@@ -176,11 +209,19 @@ private final class WebSnifferModel: ObservableObject {
 
     func goBack() { webView?.goBack() }
     func goForward() { webView?.goForward() }
+
+    func setDesktopUserAgent(_ desktop: Bool) {
+        webView?.customUserAgent = desktop
+            ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+            : nil
+        webView?.reload()
+    }
 }
 
 private struct WebSnifferContainer: UIViewRepresentable {
     @ObservedObject var model: WebSnifferModel
-    let onDetectDownloadURL: (URL) -> Void
+    let isDesktopMode: Bool
+    let onDetectDownloadURL: (URL, String) -> Void
 
     private static let trackedExtensions: Set<String> = ["ipa", "tipa", "deb", "dylib", "zip", "ksign", "esigncert", "p12", "mobileprovision"]
 
@@ -193,6 +234,7 @@ private struct WebSnifferContainer: UIViewRepresentable {
         config.allowsInlineMediaPlayback = true
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.navigationDelegate = context.coordinator
+        wv.uiDelegate = context.coordinator
         wv.allowsBackForwardNavigationGestures = true
         model.webView = wv
 
@@ -209,14 +251,35 @@ private struct WebSnifferContainer: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         let model: WebSnifferModel
-        let onDetectDownloadURL: (URL) -> Void
+        let onDetectDownloadURL: (URL, String) -> Void
         var progressObserver: NSKeyValueObservation?
 
-        init(model: WebSnifferModel, onDetectDownloadURL: @escaping (URL) -> Void) {
+        init(model: WebSnifferModel, onDetectDownloadURL: @escaping (URL, String) -> Void) {
             self.model = model
             self.onDetectDownloadURL = onDetectDownloadURL
+        }
+
+        // Intercept target="_blank" links so download portals open in-place instead of silently failing.
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
+                let ext = url.pathExtension.lowercased()
+                if WebSnifferContainer.trackedExtensions.contains(ext) {
+                    let name = url.lastPathComponent
+                    Task { @MainActor in
+                        onDetectDownloadURL(url, name)
+                    }
+                } else {
+                    webView.load(navigationAction.request)
+                }
+            }
+            return nil
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -241,8 +304,9 @@ private struct WebSnifferContainer: UIViewRepresentable {
             if let url = navigationAction.request.url {
                 let ext = url.pathExtension.lowercased()
                 if WebSnifferContainer.trackedExtensions.contains(ext) {
+                    let name = url.lastPathComponent
                     Task { @MainActor in
-                        onDetectDownloadURL(url)
+                        onDetectDownloadURL(url, name)
                     }
                     decisionHandler(.cancel)
                     return
@@ -253,11 +317,16 @@ private struct WebSnifferContainer: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
             if let url = navigationResponse.response.url {
-                let ext = url.pathExtension.lowercased()
+                let suggested = navigationResponse.response.suggestedFilename ?? url.lastPathComponent
+                let suggestedExt = URL(fileURLWithPath: suggested).pathExtension.lowercased()
+                let urlExt = url.pathExtension.lowercased()
                 let mime = (navigationResponse.response.mimeType ?? "").lowercased()
-                if WebSnifferContainer.trackedExtensions.contains(ext) || mime == "application/octet-stream" && ext == "ipa" {
+                let isTracked = WebSnifferContainer.trackedExtensions.contains(urlExt)
+                    || WebSnifferContainer.trackedExtensions.contains(suggestedExt)
+                    || (mime == "application/octet-stream" && (suggestedExt == "ipa" || suggestedExt == "tipa" || !navigationResponse.canShowMIMEType))
+                if isTracked {
                     Task { @MainActor in
-                        onDetectDownloadURL(url)
+                        onDetectDownloadURL(url, suggested)
                     }
                     decisionHandler(.cancel)
                     return

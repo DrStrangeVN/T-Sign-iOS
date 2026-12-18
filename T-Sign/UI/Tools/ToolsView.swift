@@ -1,6 +1,5 @@
 // language: Swift, file: ToolsView.swift, target: iOS 17+ / Swift 5.9
 
-import CoreImage.CIFilterBuiltins
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -19,6 +18,9 @@ struct ToolsView: View {
     @State private var pickerRequest: DocumentPickerSheetRequest?
     @State private var shareBackupURL: URL?
     @State private var alertMessage: String?
+    @State private var workspaceSizeBytes: Int64 = 0
+    @State private var tlsStatus: LocalTLSCertStatus?
+    @State private var isRefreshingSSL: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -71,8 +73,8 @@ struct ToolsView: View {
                                     TAppIOSSettingsRow(
                                         icon: "slider.horizontal.3",
                                         iconColor: Color(tAppHex: 0x8B5CF6),
-                                        title: L10n.t("Mặc định Ký & PPQ", "Signing Defaults & PPQ", lang: store.language),
-                                        subtitle: store.signingDefaults.defaultCompression.label(store.language),
+                                        title: L10n.t("Mặc định Ký, OTA & PPQ", "Signing Defaults, OTA & PPQ", lang: store.language),
+                                        subtitle: "\(store.signingDefaults.otaServerMode.shortLabel(store.language)) · \(store.signingDefaults.defaultCompression.label(store.language))",
                                         palette: palette
                                     )
                                 }
@@ -197,6 +199,37 @@ struct ToolsView: View {
                                 Rectangle().fill(palette.divider).frame(height: 0.5).padding(.leading, 54)
 
                                 Button {
+                                    Task {
+                                        isRefreshingSSL = true
+                                        do {
+                                            let status = try await LocalOTAServer.refreshSSLPack(store: store)
+                                            tlsStatus = status
+                                            alertMessage = status.isExpired
+                                                ? L10n.t("Gói SSL (\(status.commonName)) trên máy chủ đã hết hạn. Hãy dùng chế độ Semi-Local HTTP.", "Fetched SSL pack (\(status.commonName)) is expired. Use Semi-Local HTTP mode.", lang: store.language)
+                                                : L10n.t("Đã cập nhật chứng chỉ TLS OTA mới (\(status.commonName)).", "Updated OTA TLS certificate (\(status.commonName)).", lang: store.language)
+                                        } catch {
+                                            alertMessage = error.localizedDescription
+                                        }
+                                        isRefreshingSSL = false
+                                    }
+                                } label: {
+                                    TAppIOSSettingsRow(
+                                        icon: "arrow.triangle.2.circlepath.circle.fill",
+                                        iconColor: Color(tAppHex: 0x0EA5E9),
+                                        title: L10n.t("Cập nhật chứng chỉ SSL OTA", "Refresh OTA SSL Pack", lang: store.language),
+                                        subtitle: tlsStatusSubtitle,
+                                        palette: palette
+                                    ) {
+                                        if isRefreshingSSL {
+                                            ProgressView().tint(palette.accent)
+                                        } else {
+                                            TAppIOSChevronCircle(palette: palette)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
                                     pickerRequest = DocumentPickerSheetRequest(
                                         allowedTypes: TSignDocumentPicker.certificateFiles,
                                         allowsMultipleSelection: false
@@ -207,15 +240,21 @@ struct ToolsView: View {
                                         let dest = store.certsDir.appendingPathComponent(destName)
                                         try? FileManager.default.removeItem(at: dest)
                                         if (try? FileManager.default.moveItem(at: localCopy, to: dest)) != nil {
-                                            store.customBackloopP12FileName = destName
-                                            alertMessage = L10n.t("Đã cập nhật chứng chỉ TLS OTA mới.", "Updated custom OTA TLS certificate.", lang: store.language)
+                                            if LocalOTAServer.loadBackloopIdentity(customP12URL: dest) != nil {
+                                                store.customBackloopP12FileName = destName
+                                                tlsStatus = LocalOTAServer.inspectLocalTLSCertificate(store: store)
+                                                alertMessage = L10n.t("Đã cập nhật chứng chỉ TLS OTA mới.", "Updated custom OTA TLS certificate.", lang: store.language)
+                                            } else {
+                                                try? FileManager.default.removeItem(at: dest)
+                                                alertMessage = L10n.t("File .p12 không hợp lệ hoặc mật khẩu không phải 'tsign'. Hãy dùng gói SSL hợp lệ hoặc chế độ Semi-Local HTTP.", "Invalid TLS .p12 or password is not 'tsign'. Use a valid SSL pack or Semi-Local HTTP.", lang: store.language)
+                                            }
                                         }
                                     }
                                 } label: {
                                     TAppIOSSettingsRow(
                                         icon: "lock.shield.fill",
                                         iconColor: Color(tAppHex: 0x0EA5E9),
-                                        title: L10n.t("TLS P12 cho Máy chủ OTA", "Custom OTA Server TLS .p12", lang: store.language),
+                                        title: L10n.t("Nhập TLS P12 tuỳ chỉnh cho OTA", "Import Custom OTA TLS .p12", lang: store.language),
                                         subtitle: store.customBackloopP12FileName ?? "backloop.dev (Built-in)",
                                         palette: palette,
                                         showDivider: false
@@ -248,7 +287,7 @@ struct ToolsView: View {
                                         icon: "internaldrive.fill",
                                         iconColor: Color(tAppHex: 0xF59E0B),
                                         title: L10n.t("Quản lý dung lượng & Đặt lại", "Storage Breakdown & Reset", lang: store.language),
-                                        subtitle: ByteCountFormatter.string(fromByteCount: store.totalWorkspaceSize(), countStyle: .file),
+                                        subtitle: ByteCountFormatter.string(fromByteCount: workspaceSizeBytes, countStyle: .file),
                                         palette: palette
                                     )
                                 }
@@ -275,6 +314,7 @@ struct ToolsView: View {
                                     let reclaimed = store.clearTempAndDownloadsCache()
                                     let formatted = ByteCountFormatter.string(fromByteCount: reclaimed, countStyle: .file)
                                     alertMessage = L10n.t("Đã dọn \(formatted) bộ nhớ tạm.", "Cleared \(formatted) temporary cache.", lang: store.language)
+                                    Task { workspaceSizeBytes = await store.totalWorkspaceSizeAsync() }
                                 } label: {
                                     TAppIOSSettingsRow(
                                         icon: "trash.fill",
@@ -295,6 +335,34 @@ struct ToolsView: View {
             }
             .navigationTitle(L10n.t("Cài đặt", "Settings", lang: store.language))
             .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        if updater.availableUpdate != nil {
+                            updater.showUpdateSheet = true
+                        } else {
+                            Task { await updater.checkForUpdates(manual: true, store: store) }
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(updater.availableUpdate != nil ? palette.success : palette.accent)
+                                .frame(width: 7, height: 7)
+                            Text("v\(updater.currentVersion)")
+                                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(palette.primaryText)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(palette.card))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .task {
+                workspaceSizeBytes = await store.totalWorkspaceSizeAsync()
+                tlsStatus = LocalOTAServer.inspectLocalTLSCertificate(store: store)
+            }
             .sheet(isPresented: $showWiFiSheet) { WiFiUploaderSheet() }
             .sheet(isPresented: $showWebBrowser) { WebSnifferBrowserView() }
             .sheet(isPresented: $showTweakVault) { TweakVaultView() }
@@ -316,6 +384,17 @@ struct ToolsView: View {
                 Text(alertMessage ?? "")
             }
         }
+    }
+
+    private var tlsStatusSubtitle: String {
+        guard let tls = tlsStatus else {
+            return L10n.t("Chưa có chứng chỉ TLS — đang dùng Semi-Local HTTP", "No local TLS cert — using Semi-Local HTTP", lang: store.language)
+        }
+        let dateStr = tls.expiresAt.map { DateFormatter.localizedString(from: $0, dateStyle: .short, timeStyle: .none) } ?? "—"
+        if tls.isExpired {
+            return L10n.t("\(tls.commonName) · Đã hết hạn (\(dateStr))", "\(tls.commonName) · Expired (\(dateStr))", lang: store.language)
+        }
+        return L10n.t("\(tls.commonName) · Hạn \(dateStr)", "\(tls.commonName) · Valid until \(dateStr)", lang: store.language)
     }
 
     private var otaUpdaterSection: some View {
@@ -443,6 +522,11 @@ struct SigningDefaultsSheet: View {
     @Environment(\.tAppIOSPalette) var palette
     @Environment(\.dismiss) var dismiss
 
+    @State private var newOldBundleID: String = ""
+    @State private var newTargetBundleID: String = ""
+    @State private var newNameBundleID: String = ""
+    @State private var newTargetName: String = ""
+
     var body: some View {
         NavigationStack {
             ZStack {
@@ -450,47 +534,29 @@ struct SigningDefaultsSheet: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         TAppIOSGroupedSection(
-                            title: L10n.t("Cài đặt Ký mặc định", "Global Signing Defaults", lang: store.language),
+                            title: L10n.t("Máy chủ Cài đặt OTA", "OTA Installation Server", lang: store.language),
+                            subtitle: L10n.t("Semi-Local HTTP (127.0.0.1) không bị ảnh hưởng bởi lỗi hết hạn chứng chỉ SSL cục bộ trên iOS 17/18/26.", "Semi-Local HTTP (127.0.0.1) avoids expired local SSL cert failures on iOS 17/18/26.", lang: store.language),
                             palette: palette
                         ) {
                             VStack(spacing: 0) {
-                                Toggle(L10n.t("Bảo vệ PPQ mặc định", "Enable PPQ Protection by default", lang: store.language), isOn: $store.signingDefaults.ppqProtection)
-                                    .tint(palette.accent)
-                                    .padding(14)
-                                divider
-                                Toggle(L10n.t("Bật chia sẻ tệp Files (UIFileSharing)", "Force File Sharing by default", lang: store.language), isOn: $store.signingDefaults.forceFileSharingDefault)
-                                    .tint(palette.accent)
-                                    .padding(14)
-                                divider
-                                Toggle(L10n.t("Tương thích Liquid Glass iOS 26", "Liquid Glass Compatibility Default", lang: store.language), isOn: $store.signingDefaults.liquidGlassCompatDefault)
-                                    .tint(palette.accent)
-                                    .padding(14)
-                                divider
-                                Toggle(L10n.t("Xoá embedded.mobileprovision mặc định", "Remove Provisioning after Sign", lang: store.language), isOn: $store.signingDefaults.removeProvisioningDefault)
-                                    .tint(palette.accent)
-                                    .padding(14)
-                            }
-                        }
-
-                        TAppIOSGroupedSection(
-                            title: L10n.t("Mức nén & Phương thức cài đặt", "Compression & Install Method", lang: store.language),
-                            palette: palette
-                        ) {
-                            VStack(alignment: .leading, spacing: 12) {
-                                Picker(L10n.t("Mức nén IPA", "Compression", lang: store.language), selection: $store.signingDefaults.defaultCompression) {
-                                    ForEach(ZipCompressionLevel.allCases, id: \.rawValue) { lvl in
-                                        Text(lvl.label(store.language)).tag(lvl)
+                                HStack {
+                                    Text(L10n.t("Chế độ máy chủ", "Server Mode", lang: store.language))
+                                        .font(.system(size: 14.5))
+                                        .foregroundStyle(palette.primaryText)
+                                    Spacer()
+                                    Picker("", selection: $store.signingDefaults.otaServerMode) {
+                                        ForEach(OTAServerMode.allCases, id: \.rawValue) { m in
+                                            Text(m.shortLabel(store.language)).tag(m)
+                                        }
                                     }
+                                    .pickerStyle(.menu)
                                 }
-                                .pickerStyle(.menu)
-
-                                Picker(L10n.t("Phương thức cài đặt", "Install Method", lang: store.language), selection: $store.signingDefaults.installMethod) {
-                                    ForEach(InstallMethod.allCases, id: \.rawValue) { m in
-                                        Text(m.label(store.language)).tag(m)
-                                    }
-                                }
-                                .pickerStyle(.menu)
-
+                                .padding(.horizontal, 14).padding(.vertical, 10)
+                                divider
+                                Toggle(L10n.t("Chỉ dùng địa chỉ localhost (127.0.0.1)", "Only Use Localhost (127.0.0.1)", lang: store.language), isOn: $store.signingDefaults.onlyUseLocalhost)
+                                    .tint(palette.accent)
+                                    .padding(14)
+                                divider
                                 HStack {
                                     Text(L10n.t("Cổng OTA tuỳ chỉnh (0 = tự động)", "Custom OTA Port (0 = Auto)", lang: store.language))
                                         .font(.subheadline)
@@ -503,14 +569,206 @@ struct SigningDefaultsSheet: View {
                                         .background(palette.cardSecondary)
                                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 }
+                                .padding(14)
+                            }
+                        }
+
+                        TAppIOSGroupedSection(
+                            title: L10n.t("Cài đặt Ký mặc định", "Global Signing Defaults", lang: store.language),
+                            palette: palette
+                        ) {
+                            VStack(spacing: 0) {
+                                Toggle(L10n.t("Bảo vệ PPQ mặc định", "Enable PPQ Protection by default", lang: store.language), isOn: $store.signingDefaults.ppqProtection)
+                                    .tint(palette.accent)
+                                    .padding(14)
+                                divider
+                                HStack {
+                                    Text(L10n.t("Hậu tố PPQ cố định", "PPQ Custom Suffix", lang: store.language))
+                                        .font(.subheadline)
+                                    Spacer()
+                                    TextField("auto", text: $store.signingDefaults.ppqSuffix)
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled()
+                                        .multilineTextAlignment(.trailing)
+                                        .frame(width: 120)
+                                        .padding(6)
+                                        .background(palette.cardSecondary)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+                                .padding(14)
+                                divider
+                                Toggle(L10n.t("Bật chia sẻ tệp Files (UIFileSharing)", "Force File Sharing by default", lang: store.language), isOn: $store.signingDefaults.forceFileSharingDefault)
+                                    .tint(palette.accent)
+                                    .padding(14)
+                                divider
+                                Toggle(L10n.t("Gộp Entitlements mặc định (Keychain)", "Merge Entitlements by default", lang: store.language), isOn: $store.signingDefaults.mergeEntitlementsDefault)
+                                    .tint(palette.accent)
+                                    .padding(14)
+                                divider
+                                Toggle(L10n.t("Tự sửa slice arm64e (iOS 26+)", "Auto-Fix arm64e Slices (iOS 26+)", lang: store.language), isOn: $store.signingDefaults.fixupARM64eDefault)
+                                    .tint(palette.accent)
+                                    .padding(14)
+                                divider
+                                Toggle(L10n.t("Bật iOS Game Mode mặc định", "Enable Game Mode by default", lang: store.language), isOn: $store.signingDefaults.gameModeDefault)
+                                    .tint(palette.accent)
+                                    .padding(14)
+                                divider
+                                Toggle(L10n.t("Tương thích Liquid Glass iOS 26", "Liquid Glass Compatibility Default", lang: store.language), isOn: $store.signingDefaults.liquidGlassCompatDefault)
+                                    .tint(palette.accent)
+                                    .padding(14)
+                                divider
+                                Toggle(L10n.t("Xoá embedded.mobileprovision mặc định (JB)", "Remove Provisioning after Sign (JB)", lang: store.language), isOn: $store.signingDefaults.removeProvisioningDefault)
+                                    .tint(palette.accent)
+                                    .padding(14)
+                            }
+                        }
+
+                        TAppIOSGroupedSection(
+                            title: L10n.t("Mức nén & Nhúng Tweak mặc định", "Compression & Tweak Defaults", lang: store.language),
+                            palette: palette
+                        ) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Picker(L10n.t("Mức nén IPA", "Compression", lang: store.language), selection: $store.signingDefaults.defaultCompression) {
+                                    ForEach(ZipCompressionLevel.allCases, id: \.rawValue) { lvl in
+                                        Text(lvl.label(store.language)).tag(lvl)
+                                    }
+                                }
+                                .pickerStyle(.menu)
+
+                                Picker(L10n.t("Đường dẫn nhúng Tweak", "Default Inject Path", lang: store.language), selection: $store.signingDefaults.defaultInjectPath) {
+                                    ForEach(TweakInjectPath.allCases, id: \.rawValue) { p in
+                                        Text(p.rawValue).tag(p)
+                                    }
+                                }
+                                .pickerStyle(.menu)
+
+                                Picker(L10n.t("Thư mục nhúng Tweak", "Default Inject Folder", lang: store.language), selection: $store.signingDefaults.defaultInjectFolder) {
+                                    ForEach(TweakInjectFolder.allCases, id: \.rawValue) { f in
+                                        Text(f.label(store.language)).tag(f)
+                                    }
+                                }
+                                .pickerStyle(.menu)
+
+                                Toggle(L10n.t("Nhúng Tweak vào cả App Extensions (.appex)", "Inject Tweaks into App Extensions", lang: store.language), isOn: $store.signingDefaults.injectIntoExtensionsDefault)
+                                    .tint(palette.accent)
                             }
                             .padding(14)
+                        }
+
+                        TAppIOSGroupedSection(
+                            title: L10n.t("Tự đổi Bundle ID theo từ điển", "Bundle ID Auto-Replacements", lang: store.language),
+                            palette: palette
+                        ) {
+                            VStack(spacing: 10) {
+                                TextField("Bundle ID gốc (vd: com.example.app)", text: $newOldBundleID)
+                                    .font(.caption.monospaced())
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .padding(8)
+                                    .background(palette.cardSecondary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                HStack {
+                                    TextField("Bundle ID mới", text: $newTargetBundleID)
+                                        .font(.caption.monospaced())
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled()
+                                        .padding(8)
+                                        .background(palette.cardSecondary)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    Button(L10n.t("Thêm", "Add", lang: store.language)) {
+                                        let k = newOldBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        let v = newTargetBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        if !k.isEmpty && !v.isEmpty {
+                                            store.signingDefaults.bundleIDReplacements[k] = v
+                                            newOldBundleID = ""
+                                            newTargetBundleID = ""
+                                        }
+                                    }
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(palette.accent)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+
+                                ForEach(store.signingDefaults.bundleIDReplacements.sorted(by: { $0.key < $1.key }), id: \.key) { oldID, newID in
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(oldID).font(.caption2.monospaced()).foregroundStyle(palette.secondaryText)
+                                            Text("-> \(newID)").font(.caption.monospaced().weight(.semibold)).foregroundStyle(palette.accent)
+                                        }
+                                        Spacer()
+                                        Button {
+                                            store.signingDefaults.bundleIDReplacements.removeValue(forKey: oldID)
+                                        } label: {
+                                            Image(systemName: "trash").foregroundStyle(palette.danger)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                            .padding(12)
+                        }
+
+                        TAppIOSGroupedSection(
+                            title: L10n.t("Tự đổi Tên ứng dụng theo Bundle ID", "Display Name Auto-Replacements", lang: store.language),
+                            palette: palette
+                        ) {
+                            VStack(spacing: 10) {
+                                TextField("Bundle ID (vd: com.example.app)", text: $newNameBundleID)
+                                    .font(.caption.monospaced())
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .padding(8)
+                                    .background(palette.cardSecondary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                HStack {
+                                    TextField("Tên hiển thị mới", text: $newTargetName)
+                                        .font(.caption)
+                                        .padding(8)
+                                        .background(palette.cardSecondary)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    Button(L10n.t("Thêm", "Add", lang: store.language)) {
+                                        let k = newNameBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        let v = newTargetName.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        if !k.isEmpty && !v.isEmpty {
+                                            store.signingDefaults.displayNameReplacements[k] = v
+                                            newNameBundleID = ""
+                                            newTargetName = ""
+                                        }
+                                    }
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(palette.accent)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+
+                                ForEach(store.signingDefaults.displayNameReplacements.sorted(by: { $0.key < $1.key }), id: \.key) { bid, name in
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(bid).font(.caption2.monospaced()).foregroundStyle(palette.secondaryText)
+                                            Text("-> \(name)").font(.caption.weight(.semibold)).foregroundStyle(palette.accent)
+                                        }
+                                        Spacer()
+                                        Button {
+                                            store.signingDefaults.displayNameReplacements.removeValue(forKey: bid)
+                                        } label: {
+                                            Image(systemName: "trash").foregroundStyle(palette.danger)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                            .padding(12)
                         }
                     }
                     .padding(16)
                 }
             }
-            .navigationTitle(L10n.t("Mặc định Ký", "Signing Defaults", lang: store.language))
+            .navigationTitle(L10n.t("Mặc định Ký & OTA", "Signing & OTA Defaults", lang: store.language))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -599,11 +857,11 @@ struct StorageManagerSheet: View {
                     Button(L10n.t("Đóng", "Close", lang: store.language)) { dismiss() }
                 }
             }
-            .onAppear { buckets = store.storageBreakdown() }
+            .task { buckets = await store.storageBreakdownAsync() }
             .alert(L10n.t("Xác nhận xoá sạch dữ liệu?", "Confirm Full Reset?", lang: store.language), isPresented: $confirmResetAll) {
                 Button(L10n.t("Xoá toàn bộ", "Reset All", lang: store.language), role: .destructive) {
                     store.resetAllData()
-                    buckets = store.storageBreakdown()
+                    Task { buckets = await store.storageBreakdownAsync() }
                 }
                 Button(L10n.t("Huỷ", "Cancel", lang: store.language), role: .cancel) {}
             }
@@ -637,7 +895,7 @@ struct WiFiUploaderSheet: View {
                                 .foregroundStyle(palette.secondaryText)
                                 .multilineTextAlignment(.center)
 
-                            if wifiServer.isRunning, let qr = makeQR(wifiServer.serverURLString) {
+                            if wifiServer.isRunning, let qr = QRCodeGenerator.shared.image(for: wifiServer.serverURLString, scale: 7) {
                                 Image(uiImage: qr)
                                     .interpolation(.none)
                                     .resizable()
@@ -695,15 +953,6 @@ struct WiFiUploaderSheet: View {
                 if !wifiServer.isRunning { wifiServer.start() }
             }
         }
-    }
-
-    private func makeQR(_ text: String) -> UIImage? {
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(text.utf8)
-        guard let output = filter.outputImage else { return nil }
-        let scaled = output.transformed(by: CGAffineTransform(scaleX: 7, y: 7))
-        guard let cg = CIContext().createCGImage(scaled, from: scaled.extent) else { return nil }
-        return UIImage(cgImage: cg)
     }
 }
 
@@ -775,10 +1024,9 @@ struct TweakVaultView: View {
                                 let dest = store.tweaksDir.appendingPathComponent(name)
                                 try? FileManager.default.removeItem(at: dest)
                                 try? FileManager.default.moveItem(at: localCopy, to: dest)
-                                let size = Int64((try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-                                let kind: TweakKind = ext == "deb" ? .deb : (ext == "framework" ? .framework : .dylib)
-                                store.tweaks.insert(TweakItem(name: name, fileName: name, kind: kind, fileSize: size), at: 0)
-                                store.saveTweaks()
+                                let size = store.directoryOrFileSize(dest)
+                                let kind: TweakKind = ext == "deb" ? .deb : (ext == "framework" ? .framework : (ext == "bundle" ? .bundle : .dylib))
+                                store.upsertTweak(name: name, fileName: name, kind: kind, fileSize: size)
                             }
                         }
                     } label: {

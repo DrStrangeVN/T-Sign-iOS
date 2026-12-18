@@ -111,10 +111,8 @@ struct SigningStudioSheet: View {
                             runSign()
                         } label: {
                             HStack(spacing: 8) {
-                                Image(systemName: "signature")
-                                Text(store.autoInstallAfterSign
-                                     ? L10n.t("Ký & Cài đặt ngay", "Sign & Install Now", lang: store.language)
-                                     : L10n.t("Bắt đầu ký IPA", "Start Signing IPA", lang: store.language))
+                                Image(systemName: primaryActionIcon)
+                                Text(primaryActionTitle)
                                     .font(.system(size: 16, weight: .bold))
                             }
                             .foregroundStyle(.white)
@@ -152,7 +150,12 @@ struct SigningStudioSheet: View {
                     options.minOSVersion = item.minOSVersion ?? ""
                 }
                 selectedCertID = store.selectedCertificateID ?? store.certificates.first?.id
-                options.adHocSign = (selectedCertID == nil)
+                if selectedCertID == nil && options.signingMode == .certificate {
+                    options.adHocSign = true
+                    options.signingMode = .adHoc
+                } else {
+                    options.adHocSign = (options.signingMode == .adHoc)
+                }
                 customEntitlementsText = options.customEntitlementsXML ?? ""
             }
             .task {
@@ -188,6 +191,19 @@ struct SigningStudioSheet: View {
         }
     }
 
+    private var primaryActionIcon: String {
+        options.signingMode == .onlyModify ? "wrench.and.screwdriver.fill" : "signature"
+    }
+
+    private var primaryActionTitle: String {
+        if options.signingMode == .onlyModify {
+            return L10n.t("Chỉ sửa & Đóng gói IPA", "Modify & Repack IPA", lang: store.language)
+        }
+        return store.autoInstallAfterSign
+            ? L10n.t("Ký & Cài đặt ngay", "Sign & Install Now", lang: store.language)
+            : L10n.t("Bắt đầu ký IPA", "Start Signing IPA", lang: store.language)
+    }
+
     private var studioTabStrip: some View {
         HStack(spacing: 5) {
             ForEach(StudioTab.allCases, id: \.rawValue) { tab in
@@ -215,7 +231,8 @@ struct SigningStudioSheet: View {
     }
 
     private var appHeaderCard: some View {
-        HStack(spacing: 14) {
+        let iconURL = store.iconURL(for: item)
+        return HStack(spacing: 14) {
             PhotosPicker(selection: $photoPickerItem, matching: .images) {
                 ZStack(alignment: .bottomTrailing) {
                     if let data = options.customIconData, let img = UIImage(data: data) {
@@ -225,7 +242,7 @@ struct SigningStudioSheet: View {
                             .frame(width: 64, height: 64)
                             .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
                     } else {
-                        AsyncAppIconView(urlString: nil, localURL: store.iconURL(for: item), fallbackName: item.displayName, size: 64, cornerRadius: 15)
+                        AsyncAppIconView(urlString: nil, localURL: iconURL, fallbackName: item.displayName, size: 64, cornerRadius: 15)
                     }
                     Image(systemName: "camera.circle.fill")
                         .font(.system(size: 20))
@@ -253,25 +270,28 @@ struct SigningStudioSheet: View {
 
     private var certificateSection: some View {
         TAppIOSGroupedSection(
-            title: L10n.t("Chứng chỉ ký", "Signing Certificate", lang: store.language),
+            title: L10n.t("Chế độ & Chứng chỉ ký", "Signing Mode & Certificate", lang: store.language),
             palette: palette
         ) {
             VStack(spacing: 0) {
-                Toggle(isOn: $options.adHocSign) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L10n.t("Ký Ad-Hoc (TrollStore / AppSync)", "Ad-Hoc Sign (TrollStore / AppSync)", lang: store.language))
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(palette.primaryText)
-                        Text(L10n.t("Không cần file .p12", "No .p12 certificate required", lang: store.language))
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.secondaryText)
+                Picker("", selection: $options.signingMode) {
+                    ForEach(SigningExecutionMode.allCases, id: \.rawValue) { mode in
+                        Text(mode.label(store.language)).tag(mode)
                     }
                 }
-                .tint(palette.accent)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
+                .pickerStyle(.segmented)
+                .padding(12)
+                .onChange(of: options.signingMode) { _, newMode in
+                    options.adHocSign = (newMode == .adHoc)
+                }
 
-                if !options.adHocSign {
+                if options.signingMode == .onlyModify {
+                    divider
+                    Text(L10n.t("Chỉ sửa Info.plist, Icon, PlugIns, Tweak và đóng gói lại IPA mà không ký chữ ký mã.", "Modifies Info.plist, Icon, PlugIns & Tweaks and repacks IPA without code signing.", lang: store.language))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(palette.secondaryText)
+                        .padding(14)
+                } else if options.signingMode == .certificate {
                     divider
                     if store.certificates.isEmpty {
                         Text(L10n.t("Chưa có chứng chỉ nào. Vào tab Chứng chỉ để nhập .p12 hoặc gói .zip.", "No certificates imported yet.", lang: store.language))
@@ -282,14 +302,21 @@ struct SigningStudioSheet: View {
                         ForEach(Array(store.certificates.enumerated()), id: \.element.id) { idx, cert in
                             Button { selectedCertID = cert.id } label: {
                                 HStack(spacing: 10) {
-                                    TAppIOSStatusDot(active: cert.ocspStatus == .valid || !cert.isExpired)
+                                    TAppIOSStatusDot(active: cert.ocspStatus == .valid || (!cert.isExpired && cert.matchesProvisionProfile != false))
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(cert.name)
                                             .font(.system(size: 14.5, weight: .medium))
                                             .foregroundStyle(palette.primaryText)
-                                        Text("\(cert.teamName) · \(cert.daysRemaining)d · \(cert.ocspStatus.label(store.language))")
-                                            .font(.system(size: 11.5).monospacedDigit())
-                                            .foregroundStyle(palette.secondaryText)
+                                        HStack(spacing: 6) {
+                                            Text("\(cert.teamName) · \(cert.daysRemaining)d · \(cert.ocspStatus.label(store.language))")
+                                                .font(.system(size: 11.5).monospacedDigit())
+                                                .foregroundStyle(palette.secondaryText)
+                                            if cert.matchesProvisionProfile == false {
+                                                Text(L10n.t("Không khớp!", "Mismatch!", lang: store.language))
+                                                    .font(.system(size: 10.5, weight: .bold))
+                                                    .foregroundStyle(palette.danger)
+                                            }
+                                        }
                                     }
                                     Spacer()
                                     Image(systemName: selectedCertID == cert.id ? "checkmark.circle.fill" : "circle")
@@ -396,7 +423,27 @@ struct SigningStudioSheet: View {
                 divider
                 toggleRow(L10n.t("Mở khoá 120Hz ProMotion", "Enable 120Hz ProMotion", lang: store.language), binding: $options.disableMinFrameDuration)
                 divider
-                toggleRow(L10n.t("Tắt Liquid Glass iOS 26 (Compat Mode)", "UIDesignRequiresCompatibility", lang: store.language), binding: $options.liquidGlassCompat)
+                toggleRow(L10n.t("Bật Chế độ Game (GCSupportsGameMode)", "Enable iOS Game Mode", lang: store.language), binding: $options.enableGameMode)
+                divider
+                toggleRow(L10n.t("Tắt Liquid Glass iOS 26 (Compat Mode)", "Disable Liquid Glass (Compat Mode)", lang: store.language), binding: Binding(
+                    get: { options.liquidGlassCompat },
+                    set: { newVal in
+                        options.liquidGlassCompat = newVal
+                        if newVal { options.forceEnableLiquidGlass = false }
+                    }
+                ))
+                divider
+                toggleRow(L10n.t("Bật Liquid Glass iOS 26 (Patch SDK 26)", "Force Enable Liquid Glass (SDK 26 Patch)", lang: store.language), binding: Binding(
+                    get: { options.forceEnableLiquidGlass },
+                    set: { newVal in
+                        options.forceEnableLiquidGlass = newVal
+                        if newVal { options.liquidGlassCompat = false }
+                    }
+                ))
+                divider
+                toggleRow(L10n.t("Đồng bộ tên trong tệp ngôn ngữ (.lproj)", "Patch Localized Display Names (.lproj)", lang: store.language), binding: $options.updateLocalizedDisplayNames)
+                divider
+                toggleRow(L10n.t("Xoá toàn bộ URL Schemes", "Remove All URL Schemes", lang: store.language), binding: $options.removeURLSchemes)
                 divider
                 toggleRow(L10n.t("Cho phép HTTP (NSAllowsArbitraryLoads)", "Allow Arbitrary HTTP Loads", lang: store.language), binding: $options.allowArbitraryLoads)
             }
@@ -695,13 +742,45 @@ struct SigningStudioSheet: View {
 
     private var tweakInjectionSection: some View {
         TAppIOSGroupedSection(
-            title: L10n.t("Nhúng Tweak (.dylib / .deb)", "Tweak Injection", lang: store.language),
+            title: L10n.t("Nhúng Tweak (.dylib / .deb / .bundle)", "Tweak Injection (.dylib / .deb / .bundle)", lang: store.language),
             palette: palette
         ) {
             VStack(spacing: 0) {
                 toggleRow(L10n.t("Weak Inject (Khuyên dùng)", "Weak Inject (Recommended)", lang: store.language), binding: $options.weakInject)
                 divider
-                toggleRow(L10n.t("Tự động sửa @rpath CydiaSubstrate", "Rewrite CydiaSubstrate Paths", lang: store.language), binding: $options.rewriteSubstratePaths)
+                toggleRow(L10n.t("Tự động sửa @rpath CydiaSubstrate (trên cả tweak)", "Rewrite CydiaSubstrate Paths (Binary & Tweaks)", lang: store.language), binding: $options.rewriteSubstratePaths)
+                divider
+                toggleRow(L10n.t("Nhúng vào App Extensions (PlugIns/*.appex)", "Inject into App Extensions (.appex)", lang: store.language), binding: $options.injectIntoExtensions)
+                divider
+                HStack {
+                    Text(L10n.t("Đường dẫn tải (Load Path)", "Inject Path", lang: store.language))
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(palette.primaryText)
+                    Spacer()
+                    Picker("", selection: $options.injectPath) {
+                        ForEach(TweakInjectPath.allCases, id: \.rawValue) { p in
+                            Text(p.rawValue).tag(p)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                divider
+                HStack {
+                    Text(L10n.t("Thư mục đích", "Inject Folder", lang: store.language))
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(palette.primaryText)
+                    Spacer()
+                    Picker("", selection: $options.injectFolder) {
+                        ForEach(TweakInjectFolder.allCases, id: \.rawValue) { f in
+                            Text(f.label(store.language)).tag(f)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
 
                 if store.tweaks.isEmpty {
                     divider
@@ -832,9 +911,13 @@ struct SigningStudioSheet: View {
             palette: palette
         ) {
             VStack(spacing: 0) {
+                toggleRow(L10n.t("Gộp Entitlements (Giữ Keychain Access Groups)", "Merge Binary Entitlements (Keychain Fix)", lang: store.language), binding: $options.mergeEntitlements)
+                divider
+                toggleRow(L10n.t("Sửa lỗi slice arm64e (Chống crash iOS 26+)", "Fixup arm64e FAT Slices (iOS 26+)", lang: store.language), binding: $options.fixupARM64eSlices)
+                divider
                 toggleRow(L10n.t("Gỡ ứng dụng Apple Watch", "Remove Watch App", lang: store.language), binding: $options.removeWatchApp)
                 divider
-                toggleRow(L10n.t("Xoá file .mobileprovision sau khi ký", "Remove embedded.mobileprovision", lang: store.language), binding: $options.removeProvisioningAfterSign)
+                toggleRow(L10n.t("Xoá file .mobileprovision sau khi ký (JB)", "Remove embedded.mobileprovision (JB Only)", lang: store.language), binding: $options.removeProvisioningAfterSign)
                 divider
                 VStack(spacing: 8) {
                     TextField("Old path (e.g. /Library/Frameworks/...)", text: $dylibRewriteOld)
@@ -887,6 +970,10 @@ struct SigningStudioSheet: View {
                             next.displayName = options.displayName
                             next.bundleIdentifier = options.bundleIdentifier
                             next.version = options.version
+                            if selectedCertID == nil && next.signingMode == .certificate {
+                                next.signingMode = .adHoc
+                            }
+                            next.adHocSign = (next.signingMode == .adHoc)
                             options = next
                         } label: {
                             Text(preset.name)
@@ -957,20 +1044,25 @@ struct SigningStudioSheet: View {
 
     private func exportToTweakVault(_ fw: BundleSubItem) {
         let ipaURL = store.ipaURL(for: item)
-        do {
-            let exported = try ArchiveAndDebTool.exportEmbeddedBinary(
-                from: ipaURL,
-                relativeSubpath: fw.relativePath,
-                to: store.tweaksDir,
-                tempRoot: store.tempDir
-            )
-            let kind: TweakKind = exported.pathExtension.lowercased() == "framework" ? .framework : .dylib
-            let sz = store.directoryOrFileSize(exported)
-            store.tweaks.insert(TweakItem(name: exported.lastPathComponent, fileName: exported.lastPathComponent, kind: kind, fileSize: sz), at: 0)
-            store.saveTweaks()
-            errorMessage = L10n.t("Đã xuất \(exported.lastPathComponent) vào Kho Tweak.", "Exported \(exported.lastPathComponent) to Tweak Vault.", lang: store.language)
-        } catch {
-            errorMessage = error.localizedDescription
+        let tweaksDir = store.tweaksDir
+        let tempDir = store.tempDir
+        Task {
+            do {
+                let exported: URL = try await Task.detached(priority: .userInitiated) {
+                    try ArchiveAndDebTool.exportEmbeddedBinary(
+                        from: ipaURL,
+                        relativeSubpath: fw.relativePath,
+                        to: tweaksDir,
+                        tempRoot: tempDir
+                    )
+                }.value
+                let kind: TweakKind = exported.pathExtension.lowercased() == "framework" ? .framework : .dylib
+                let sz = store.directoryOrFileSize(exported)
+                store.upsertTweak(name: exported.lastPathComponent, fileName: exported.lastPathComponent, kind: kind, fileSize: sz)
+                errorMessage = L10n.t("Đã xuất \(exported.lastPathComponent) vào Kho Tweak.", "Exported \(exported.lastPathComponent) to Tweak Vault.", lang: store.language)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 

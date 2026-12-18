@@ -224,8 +224,15 @@ public final class WorkspaceStore: ObservableObject {
         try? data.write(to: url, options: .atomic)
     }
 
+    private let logIOQueue = DispatchQueue(label: "com.tsign.log.io", qos: .utility)
+    private var logPersistWorkItem: DispatchWorkItem?
+    private static let sharedISOFormatter = ISO8601DateFormatter()
+
     public func saveSources() { writeJSON(sources, to: "sources.json") }
-    public func saveIPAs() { writeJSON(localIPAs, to: "ipas.json") }
+    public func saveIPAs() {
+        writeJSON(localIPAs, to: "ipas.json")
+        SourceEngine.shared.recomputeAppUpdates(for: localIPAs)
+    }
     public func saveCertificates() {
         writeJSON(certificates, to: "certs.json")
         if let id = selectedCertificateID {
@@ -233,6 +240,20 @@ public final class WorkspaceStore: ObservableObject {
         }
     }
     public func saveTweaks() { writeJSON(tweaks, to: "tweaks.json") }
+
+    /// Inserts a tweak or updates an existing record with the same filename (prevents duplicate Tweak Vault entries).
+    public func upsertTweak(name: String, fileName: String, kind: TweakKind, fileSize: Int64) {
+        if let idx = tweaks.firstIndex(where: { $0.fileName.caseInsensitiveCompare(fileName) == .orderedSame }) {
+            tweaks[idx].name = name
+            tweaks[idx].fileName = fileName
+            tweaks[idx].kind = kind
+            tweaks[idx].fileSize = fileSize
+            tweaks[idx].addedAt = Date()
+        } else {
+            tweaks.insert(TweakItem(name: name, fileName: fileName, kind: kind, fileSize: fileSize), at: 0)
+        }
+        saveTweaks()
+    }
     public func savePresets() { writeJSON(presets, to: "presets.json") }
 
     // MARK: - Favorites
@@ -257,15 +278,30 @@ public final class WorkspaceStore: ObservableObject {
         if logs.count > 400 {
             logs = Array(logs.prefix(400))
         }
-        writeJSON(logs, to: "logs.json")
-        appendRotatingLogLine(entry)
+
+        // Debounce JSON state write + move file append off MainActor for zero UI hitching
+        let snapshot = logs
+        let stateURL = stateDir.appendingPathComponent("logs.json")
+        let logFile = logsDir.appendingPathComponent("tsign.log")
+        let line = "[\(Self.sharedISOFormatter.string(from: entry.timestamp))] [\(entry.level.rawValue.uppercased())] [\(entry.category)] \(entry.message)\n"
+
+        logPersistWorkItem?.cancel()
+        let work = DispatchWorkItem { [encoder] in
+            if let data = try? encoder.encode(snapshot) {
+                try? data.write(to: stateURL, options: .atomic)
+            }
+        }
+        logPersistWorkItem = work
+        logIOQueue.asyncAfter(deadline: .now() + 0.35, execute: work)
+
+        logIOQueue.async {
+            Self.appendRotatingLogLineStatic(line, to: logFile)
+        }
     }
 
-    private func appendRotatingLogLine(_ entry: ConsoleLogEntry) {
-        let logFile = logsDir.appendingPathComponent("tsign.log")
-        let df = ISO8601DateFormatter()
-        let line = "[\(df.string(from: entry.timestamp))] [\(entry.level.rawValue.uppercased())] [\(entry.category)] \(entry.message)\n"
+    nonisolated private static func appendRotatingLogLineStatic(_ line: String, to logFile: URL) {
         guard let data = line.data(using: .utf8) else { return }
+        let fm = FileManager.default
         if fm.fileExists(atPath: logFile.path) {
             if let attrs = try? fm.attributesOfItem(atPath: logFile.path),
                let size = attrs[.size] as? Int64, size > 2_000_000 {
@@ -371,7 +407,8 @@ public final class WorkspaceStore: ObservableObject {
     }
 
     public func clearTempAndDownloadsCache() -> Int64 {
-        clearDirectory(tempDir) + clearDirectory(downloadsDir)
+        AppIconCache.shared.clear()
+        return clearDirectory(tempDir) + clearDirectory(downloadsDir)
     }
 
     public func resetSigningDefaults() {
@@ -403,7 +440,7 @@ public final class WorkspaceStore: ObservableObject {
         writeJSON(logs, to: "logs.json")
     }
 
-    public struct StorageBucket: Identifiable {
+    public struct StorageBucket: Identifiable, Sendable {
         public var id: String { name }
         public let name: String
         public let url: URL
@@ -420,10 +457,33 @@ public final class WorkspaceStore: ObservableObject {
             ("Extracted Files", extractedDir),
             ("Backups & Logs", backupsDir)
         ]
-        return pairs.map { StorageBucket(name: $0.0, url: $0.1, bytes: directoryOrFileSize($0.1)) }
+        return pairs.map { StorageBucket(name: $0.0, url: $0.1, bytes: Self.computeDirectoryOrFileSize($0.1)) }
     }
 
-    public func directoryOrFileSize(_ url: URL) -> Int64 {
+    public func storageBreakdownAsync() async -> [StorageBucket] {
+        let pairs: [(String, URL)] = [
+            ("IPA Library", ipasDir),
+            ("Signed IPAs", signedDir),
+            ("Tweak Vault", tweaksDir),
+            ("Certificates", certsDir),
+            ("Downloads & Cache", downloadsDir),
+            ("Extracted Files", extractedDir),
+            ("Backups & Logs", backupsDir)
+        ]
+        return await Task.detached(priority: .utility) {
+            pairs.map { StorageBucket(name: $0.0, url: $0.1, bytes: Self.computeDirectoryOrFileSize($0.1)) }
+        }.value
+    }
+
+    public func totalWorkspaceSizeAsync() async -> Int64 {
+        let root = rootDir
+        return await Task.detached(priority: .utility) {
+            Self.computeDirectoryOrFileSize(root)
+        }.value
+    }
+
+    nonisolated public static func computeDirectoryOrFileSize(_ url: URL) -> Int64 {
+        let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return 0 }
         if !isDir.boolValue {
@@ -437,6 +497,10 @@ public final class WorkspaceStore: ObservableObject {
             }
         }
         return total
+    }
+
+    public func directoryOrFileSize(_ url: URL) -> Int64 {
+        Self.computeDirectoryOrFileSize(url)
     }
 
     public func totalWorkspaceSize() -> Int64 {

@@ -97,6 +97,12 @@
       "description": "Open-source YTLitePlus builds & news"
     },
     {
+      "name": "CyPwn IPA Library",
+      "url": "https://ipa.cypwn.xyz/cypwn.json",
+      "category": "Community",
+      "description": "Fast curated IPA repository with frequent updates"
+    },
+    {
       "name": "iSH Shell",
       "url": "https://ish.app/altstore.json",
       "category": "Tools",

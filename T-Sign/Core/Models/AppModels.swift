@@ -155,6 +155,29 @@ public struct AppReleaseUpdate: Identifiable, Codable, Equatable, Sendable {
     public let publishedAt: String?
     public let fileSize: Int64?
     public let htmlURL: URL?
+    public let sha256: String?
+
+    public init(
+        version: String,
+        tagName: String,
+        title: String,
+        releaseNotes: String,
+        downloadURL: URL,
+        publishedAt: String? = nil,
+        fileSize: Int64? = nil,
+        htmlURL: URL? = nil,
+        sha256: String? = nil
+    ) {
+        self.version = version
+        self.tagName = tagName
+        self.title = title
+        self.releaseNotes = releaseNotes
+        self.downloadURL = downloadURL
+        self.publishedAt = publishedAt
+        self.fileSize = fileSize
+        self.htmlURL = htmlURL
+        self.sha256 = sha256
+    }
 
     public var formattedSize: String {
         guard let fileSize, fileSize > 0 else { return "—" }
@@ -268,6 +291,7 @@ public struct CertificateRecord: Identifiable, Codable, Hashable, Sendable {
     public var ocspStatus: OCSPStatus
     public var lastCheckedAt: Date?
     public var lastCheckMessage: String?
+    public var matchesProvisionProfile: Bool?
 
     public init(
         id: UUID = UUID(),
@@ -287,7 +311,8 @@ public struct CertificateRecord: Identifiable, Codable, Hashable, Sendable {
         entitlementsSummary: [String: String] = [:],
         ocspStatus: OCSPStatus = .unknown,
         lastCheckedAt: Date? = nil,
-        lastCheckMessage: String? = nil
+        lastCheckMessage: String? = nil,
+        matchesProvisionProfile: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -307,6 +332,7 @@ public struct CertificateRecord: Identifiable, Codable, Hashable, Sendable {
         self.ocspStatus = ocspStatus
         self.lastCheckedAt = lastCheckedAt
         self.lastCheckMessage = lastCheckMessage
+        self.matchesProvisionProfile = matchesProvisionProfile
     }
 
     public var daysRemaining: Int {
@@ -405,6 +431,64 @@ public struct PlistCustomEntry: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
+public enum OTAServerMode: String, Codable, CaseIterable, Sendable {
+    case semiLocal
+    case fullyLocal
+
+    public func label(_ lang: AppLanguage) -> String {
+        switch (self, lang) {
+        case (.semiLocal, .vi): return "Semi-Local HTTP (Khuyên dùng)"
+        case (.semiLocal, .en): return "Semi-Local HTTP (Recommended)"
+        case (.fullyLocal, .vi): return "Fully Local HTTPS (TLS)"
+        case (.fullyLocal, .en): return "Fully Local HTTPS (TLS)"
+        }
+    }
+
+    public func shortLabel(_ lang: AppLanguage) -> String {
+        switch (self, lang) {
+        case (.semiLocal, .vi): return "Semi-Local"
+        case (.semiLocal, .en): return "Semi-Local"
+        case (.fullyLocal, .vi): return "Local HTTPS"
+        case (.fullyLocal, .en): return "Local HTTPS"
+        }
+    }
+}
+
+public enum TweakInjectPath: String, Codable, CaseIterable, Sendable {
+    case executablePath = "@executable_path"
+    case rpath = "@rpath"
+}
+
+public enum TweakInjectFolder: String, Codable, CaseIterable, Sendable {
+    case frameworks = "/Frameworks/"
+    case root = "/"
+
+    public func label(_ lang: AppLanguage) -> String {
+        switch (self, lang) {
+        case (.frameworks, _): return "Frameworks/"
+        case (.root, .vi): return "Thư mục gốc (/)"
+        case (.root, .en): return "Bundle Root (/)"
+        }
+    }
+}
+
+public enum SigningExecutionMode: String, Codable, CaseIterable, Sendable {
+    case certificate
+    case adHoc
+    case onlyModify
+
+    public func label(_ lang: AppLanguage) -> String {
+        switch (self, lang) {
+        case (.certificate, .vi): return "Ký chứng chỉ (.p12)"
+        case (.certificate, .en): return "Certificate (.p12)"
+        case (.adHoc, .vi): return "Ad-Hoc (TrollStore)"
+        case (.adHoc, .en): return "Ad-Hoc (TrollStore)"
+        case (.onlyModify, .vi): return "Chỉ sửa IPA (Không ký)"
+        case (.onlyModify, .en): return "Modify Only (No Sign)"
+        }
+    }
+}
+
 public struct SigningDefaults: Codable, Hashable, Sendable {
     public var ppqProtection: Bool = false
     public var ppqSuffix: String = ""
@@ -413,13 +497,45 @@ public struct SigningDefaults: Codable, Hashable, Sendable {
     public var removeProvisioningDefault: Bool = false
     public var forceFileSharingDefault: Bool = true
     public var liquidGlassCompatDefault: Bool = false
+    public var gameModeDefault: Bool = false
+    public var mergeEntitlementsDefault: Bool = false
+    public var fixupARM64eDefault: Bool = true
+    public var defaultInjectPath: TweakInjectPath = .executablePath
+    public var defaultInjectFolder: TweakInjectFolder = .frameworks
+    public var injectIntoExtensionsDefault: Bool = false
     public var keepOriginalIPA: Bool = true
     public var installMethod: InstallMethod = .localOTA
+    public var otaServerMode: OTAServerMode = .semiLocal
+    public var onlyUseLocalhost: Bool = true
     public var customOTAPort: UInt16 = 0
     public var bundleIDReplacements: [String: String] = [:]
     public var displayNameReplacements: [String: String] = [:]
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ppqProtection = try c.decodeIfPresent(Bool.self, forKey: .ppqProtection) ?? false
+        ppqSuffix = try c.decodeIfPresent(String.self, forKey: .ppqSuffix) ?? ""
+        defaultCompression = try c.decodeIfPresent(ZipCompressionLevel.self, forKey: .defaultCompression) ?? .balanced
+        defaultAppearance = try c.decodeIfPresent(AppAppearanceOverride.self, forKey: .defaultAppearance) ?? .automatic
+        removeProvisioningDefault = try c.decodeIfPresent(Bool.self, forKey: .removeProvisioningDefault) ?? false
+        forceFileSharingDefault = try c.decodeIfPresent(Bool.self, forKey: .forceFileSharingDefault) ?? true
+        liquidGlassCompatDefault = try c.decodeIfPresent(Bool.self, forKey: .liquidGlassCompatDefault) ?? false
+        gameModeDefault = try c.decodeIfPresent(Bool.self, forKey: .gameModeDefault) ?? false
+        mergeEntitlementsDefault = try c.decodeIfPresent(Bool.self, forKey: .mergeEntitlementsDefault) ?? false
+        fixupARM64eDefault = try c.decodeIfPresent(Bool.self, forKey: .fixupARM64eDefault) ?? true
+        defaultInjectPath = try c.decodeIfPresent(TweakInjectPath.self, forKey: .defaultInjectPath) ?? .executablePath
+        defaultInjectFolder = try c.decodeIfPresent(TweakInjectFolder.self, forKey: .defaultInjectFolder) ?? .frameworks
+        injectIntoExtensionsDefault = try c.decodeIfPresent(Bool.self, forKey: .injectIntoExtensionsDefault) ?? false
+        keepOriginalIPA = try c.decodeIfPresent(Bool.self, forKey: .keepOriginalIPA) ?? true
+        installMethod = try c.decodeIfPresent(InstallMethod.self, forKey: .installMethod) ?? .localOTA
+        otaServerMode = try c.decodeIfPresent(OTAServerMode.self, forKey: .otaServerMode) ?? .semiLocal
+        onlyUseLocalhost = try c.decodeIfPresent(Bool.self, forKey: .onlyUseLocalhost) ?? true
+        customOTAPort = try c.decodeIfPresent(UInt16.self, forKey: .customOTAPort) ?? 0
+        bundleIDReplacements = try c.decodeIfPresent([String: String].self, forKey: .bundleIDReplacements) ?? [:]
+        displayNameReplacements = try c.decodeIfPresent([String: String].self, forKey: .displayNameReplacements) ?? [:]
+    }
 }
 
 // MARK: - Tweaks, Signing Options, Presets, Downloads & Logs
@@ -428,6 +544,7 @@ public enum TweakKind: String, Codable, Sendable {
     case dylib
     case framework
     case deb
+    case bundle
 }
 
 public struct TweakItem: Identifiable, Codable, Hashable, Sendable {
@@ -475,18 +592,28 @@ public struct SigningOptions: Codable, Hashable, Sendable {
     public var removePlugIns: Bool = false
     public var removeProvisioningAfterSign: Bool = false
     public var disableMinFrameDuration: Bool = false
+    public var enableGameMode: Bool = false
     public var supportsDocumentBrowser: Bool = false
     public var allowArbitraryLoads: Bool = false
     public var removeMinimumOSVersion: Bool = false
+    public var removeURLSchemes: Bool = false
     public var liquidGlassCompat: Bool = false
+    public var forceEnableLiquidGlass: Bool = false
+    public var updateLocalizedDisplayNames: Bool = true
     public var appearanceOverride: AppAppearanceOverride = .automatic
 
+    public var signingMode: SigningExecutionMode = .certificate
     public var adHocSign: Bool = false
     public var ppqProtection: Bool = false
     public var ppqSuffix: String = ""
     public var ppqRandomSuffix: Bool = false
     public var weakInject: Bool = true
     public var rewriteSubstratePaths: Bool = true
+    public var fixupARM64eSlices: Bool = true
+    public var mergeEntitlements: Bool = false
+    public var injectPath: TweakInjectPath = .executablePath
+    public var injectFolder: TweakInjectFolder = .frameworks
+    public var injectIntoExtensions: Bool = false
     public var compressionLevel: ZipCompressionLevel = .balanced
 
     public var selectedTweakIDs: [UUID] = []
@@ -499,11 +626,70 @@ public struct SigningOptions: Codable, Hashable, Sendable {
 
     public init() {}
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? ""
+        bundleIdentifier = try c.decodeIfPresent(String.self, forKey: .bundleIdentifier) ?? ""
+        version = try c.decodeIfPresent(String.self, forKey: .version) ?? ""
+        minOSVersion = try c.decodeIfPresent(String.self, forKey: .minOSVersion) ?? ""
+        customIconData = try c.decodeIfPresent(Data.self, forKey: .customIconData)
+        iconBadgeText = try c.decodeIfPresent(String.self, forKey: .iconBadgeText)
+        enableFileSharing = try c.decodeIfPresent(Bool.self, forKey: .enableFileSharing) ?? true
+        enableiPadSupport = try c.decodeIfPresent(Bool.self, forKey: .enableiPadSupport) ?? false
+        forceFullscreen = try c.decodeIfPresent(Bool.self, forKey: .forceFullscreen) ?? false
+        removeSupportedDevices = try c.decodeIfPresent(Bool.self, forKey: .removeSupportedDevices) ?? true
+        removeWatchApp = try c.decodeIfPresent(Bool.self, forKey: .removeWatchApp) ?? true
+        removePlugIns = try c.decodeIfPresent(Bool.self, forKey: .removePlugIns) ?? false
+        removeProvisioningAfterSign = try c.decodeIfPresent(Bool.self, forKey: .removeProvisioningAfterSign) ?? false
+        disableMinFrameDuration = try c.decodeIfPresent(Bool.self, forKey: .disableMinFrameDuration) ?? false
+        enableGameMode = try c.decodeIfPresent(Bool.self, forKey: .enableGameMode) ?? false
+        supportsDocumentBrowser = try c.decodeIfPresent(Bool.self, forKey: .supportsDocumentBrowser) ?? false
+        allowArbitraryLoads = try c.decodeIfPresent(Bool.self, forKey: .allowArbitraryLoads) ?? false
+        removeMinimumOSVersion = try c.decodeIfPresent(Bool.self, forKey: .removeMinimumOSVersion) ?? false
+        removeURLSchemes = try c.decodeIfPresent(Bool.self, forKey: .removeURLSchemes) ?? false
+        liquidGlassCompat = try c.decodeIfPresent(Bool.self, forKey: .liquidGlassCompat) ?? false
+        forceEnableLiquidGlass = try c.decodeIfPresent(Bool.self, forKey: .forceEnableLiquidGlass) ?? false
+        updateLocalizedDisplayNames = try c.decodeIfPresent(Bool.self, forKey: .updateLocalizedDisplayNames) ?? true
+        appearanceOverride = try c.decodeIfPresent(AppAppearanceOverride.self, forKey: .appearanceOverride) ?? .automatic
+        adHocSign = try c.decodeIfPresent(Bool.self, forKey: .adHocSign) ?? false
+        signingMode = try c.decodeIfPresent(SigningExecutionMode.self, forKey: .signingMode) ?? (adHocSign ? .adHoc : .certificate)
+        ppqProtection = try c.decodeIfPresent(Bool.self, forKey: .ppqProtection) ?? false
+        ppqSuffix = try c.decodeIfPresent(String.self, forKey: .ppqSuffix) ?? ""
+        ppqRandomSuffix = try c.decodeIfPresent(Bool.self, forKey: .ppqRandomSuffix) ?? false
+        weakInject = try c.decodeIfPresent(Bool.self, forKey: .weakInject) ?? true
+        rewriteSubstratePaths = try c.decodeIfPresent(Bool.self, forKey: .rewriteSubstratePaths) ?? true
+        fixupARM64eSlices = try c.decodeIfPresent(Bool.self, forKey: .fixupARM64eSlices) ?? true
+        mergeEntitlements = try c.decodeIfPresent(Bool.self, forKey: .mergeEntitlements) ?? false
+        injectPath = try c.decodeIfPresent(TweakInjectPath.self, forKey: .injectPath) ?? .executablePath
+        injectFolder = try c.decodeIfPresent(TweakInjectFolder.self, forKey: .injectFolder) ?? .frameworks
+        injectIntoExtensions = try c.decodeIfPresent(Bool.self, forKey: .injectIntoExtensions) ?? false
+        compressionLevel = try c.decodeIfPresent(ZipCompressionLevel.self, forKey: .compressionLevel) ?? .balanced
+        selectedTweakIDs = try c.decodeIfPresent([UUID].self, forKey: .selectedTweakIDs) ?? []
+        dylibsToRemove = try c.decodeIfPresent([String].self, forKey: .dylibsToRemove) ?? []
+        dylibPathReplacements = try c.decodeIfPresent([String: String].self, forKey: .dylibPathReplacements) ?? [:]
+        removedPlugInNames = try c.decodeIfPresent(Set<String>.self, forKey: .removedPlugInNames) ?? []
+        customURLSchemes = try c.decodeIfPresent([String].self, forKey: .customURLSchemes) ?? []
+        customPlistEntries = try c.decodeIfPresent([PlistCustomEntry].self, forKey: .customPlistEntries) ?? []
+        customEntitlementsXML = try c.decodeIfPresent(String.self, forKey: .customEntitlementsXML)
+    }
+
+    public var effectiveExecutionMode: SigningExecutionMode {
+        if signingMode == .onlyModify { return .onlyModify }
+        if adHocSign || signingMode == .adHoc { return .adHoc }
+        return .certificate
+    }
+
     public static func fromDefaults(_ defaults: SigningDefaults) -> SigningOptions {
         var opts = SigningOptions()
         opts.enableFileSharing = defaults.forceFileSharingDefault
         opts.removeProvisioningAfterSign = defaults.removeProvisioningDefault
         opts.liquidGlassCompat = defaults.liquidGlassCompatDefault
+        opts.enableGameMode = defaults.gameModeDefault
+        opts.mergeEntitlements = defaults.mergeEntitlementsDefault
+        opts.fixupARM64eSlices = defaults.fixupARM64eDefault
+        opts.injectPath = defaults.defaultInjectPath
+        opts.injectFolder = defaults.defaultInjectFolder
+        opts.injectIntoExtensions = defaults.injectIntoExtensionsDefault
         opts.appearanceOverride = defaults.defaultAppearance
         opts.compressionLevel = defaults.defaultCompression
         opts.ppqProtection = defaults.ppqProtection

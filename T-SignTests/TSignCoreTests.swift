@@ -1,7 +1,9 @@
 // language: Swift, file: TSignCoreTests.swift, target: T-SignTests
 
 import Foundation
+import Network
 import Security
+import UIKit
 import UniformTypeIdentifiers
 import XCTest
 @testable import T_Sign
@@ -499,5 +501,1119 @@ final class TSignCoreTests: XCTestCase {
         let exportedUTIs = try XCTUnwrap(info["UTExportedTypeDeclarations"] as? [[String: Any]])
         let hasTipa = exportedUTIs.contains { ($0["UTTypeIdentifier"] as? String) == "com.tsign.ios.tipa" }
         XCTAssertTrue(hasTipa, "Missing exported com.tsign.ios.tipa UTI")
+    }
+
+    // MARK: - v2.3.0 Comprehensive Regression & Upgrade Tests
+
+    func testLocalOTADomainSanitizationAndSemiLocalITMSURL() throws {
+        XCTAssertEqual(LocalOTAServer.sanitizeLoopbackDomain("*.backloop.dev"), "backloop.dev")
+        XCTAssertEqual(LocalOTAServer.sanitizeLoopbackDomain("  *.*.example.org \n"), "example.org")
+        XCTAssertEqual(LocalOTAServer.buildLoopbackHost(from: "*.backloop.dev"), "127-0-0-1.backloop.dev")
+        XCTAssertFalse(LocalOTAServer.buildLoopbackHost(from: "*.backloop.dev").contains("*"))
+        XCTAssertEqual(
+            LocalOTAServer.buildLoopbackHost(from: "*.backloop.dev", ipAddress: "192.168.1.42"),
+            "192-168-1-42.backloop.dev"
+        )
+
+        let manifestURL = LocalOTAServer.buildSemiLocalManifestURLString(
+            bundleIdentifier: "com.tsign.demo",
+            title: "Demo & Test App",
+            version: "2.3.0",
+            payloadHTTPURLString: "http://127.0.0.1:4567/abc.ipa"
+        )
+        let itms = try XCTUnwrap(LocalOTAServer.buildITMSURL(manifestURLString: manifestURL))
+        let comps = try XCTUnwrap(URLComponents(url: itms, resolvingAgainstBaseURL: false))
+        // Strict encoding guarantees only 2 query items (`action` & `url`) without leaking `&name=` or `&fetchurl=`
+        XCTAssertEqual(comps.queryItems?.count, 2)
+        XCTAssertEqual(comps.queryItems?.first(where: { $0.name == "action" })?.value, "download-manifest")
+        let decodedManifest = comps.queryItems?.first(where: { $0.name == "url" })?.value
+        XCTAssertEqual(decodedManifest, manifestURL)
+
+        let plistData = LocalOTAServer.buildManifestPlist(
+            ipaURLString: "https://127-0-0-1.backloop.dev:8443/app.ipa?a=1&b=2",
+            smallIconURLString: "https://127-0-0-1.backloop.dev:8443/icon-57.png",
+            largeIconURLString: "https://127-0-0-1.backloop.dev:8443/icon-512.png",
+            bundleIdentifier: "com.tsign.unicode",
+            version: "2.3.0",
+            title: "T-Sign & Thử Nghiệm <Pro>"
+        )
+        let parsed = try XCTUnwrap(PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any])
+        let items = try XCTUnwrap(parsed["items"] as? [[String: Any]])
+        let meta = try XCTUnwrap(items.first?["metadata"] as? [String: Any])
+        XCTAssertEqual(meta["title"] as? String, "T-Sign & Thử Nghiệm <Pro>")
+    }
+
+    func testLocalOTAHTTPByteRangeParser() {
+        XCTAssertEqual(LocalOTAServer.parseByteRange(nil, totalSize: 1000), .full)
+        XCTAssertEqual(
+            LocalOTAServer.parseByteRange("bytes=0-1", totalSize: 1000),
+            .partial(HTTPByteRange(start: 0, end: 1))
+        )
+        XCTAssertEqual(
+            LocalOTAServer.parseByteRange("bytes=100-", totalSize: 1000),
+            .partial(HTTPByteRange(start: 100, end: 999))
+        )
+        XCTAssertEqual(
+            LocalOTAServer.parseByteRange("bytes=-200", totalSize: 1000),
+            .partial(HTTPByteRange(start: 800, end: 999))
+        )
+        XCTAssertEqual(LocalOTAServer.parseByteRange("bytes=1000-1005", totalSize: 1000), .unsatisfiable)
+        XCTAssertEqual(LocalOTAServer.parseByteRange("bytes=500-100", totalSize: 1000), .unsatisfiable)
+    }
+
+    @MainActor
+    func testLocalOTASemiLocalServerHandlesHEADRangeAndFullStream() async throws {
+        let store = WorkspaceStore.shared
+        let dummyID = UUID()
+        let fileName = "ota-test-\(dummyID.uuidString).ipa"
+        let ipaURL = store.signedDir.appendingPathComponent(fileName)
+        let payload = Data((0..<4096).map { UInt8($0 % 251) })
+        try payload.write(to: ipaURL)
+        defer { try? FileManager.default.removeItem(at: ipaURL) }
+
+        let item = LocalIPAItem(
+            id: dummyID,
+            displayName: "OTA Test <App>",
+            bundleIdentifier: "com.tsign.otatest",
+            version: "1.0.0",
+            fileSize: Int64(payload.count),
+            ipaFileName: fileName,
+            isSigned: true
+        )
+
+        let server = LocalOTAServer.shared
+        try server.start(for: item, mode: .semiLocal, store: store)
+        defer { server.stop() }
+
+        for _ in 0..<30 {
+            if server.activePort > 0 { break }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertGreaterThan(server.activePort, 0)
+        XCTAssertNotNil(server.itmsURL)
+        XCTAssertNotNil(server.installPageURL)
+
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+
+        // 1. HEAD /app.ipa -> 200 OK with Content-Length and 0 body bytes
+        var headReq = URLRequest(url: URL(string: "http://127.0.0.1:\(server.activePort)/app.ipa")!)
+        headReq.httpMethod = "HEAD"
+        let (headData, headResp) = try await session.data(for: headReq)
+        let headHTTP = try XCTUnwrap(headResp as? HTTPURLResponse)
+        XCTAssertEqual(headHTTP.statusCode, 200)
+        XCTAssertEqual(headHTTP.value(forHTTPHeaderField: "Accept-Ranges"), "bytes")
+        XCTAssertEqual(headHTTP.value(forHTTPHeaderField: "Content-Length"), "\(payload.count)")
+        XCTAssertTrue(headData.isEmpty)
+
+        // 2. Range probe bytes=0-1 -> 206 Partial Content without falsely completing install
+        var probeReq = URLRequest(url: URL(string: "http://127.0.0.1:\(server.activePort)/app.ipa")!)
+        probeReq.setValue("bytes=0-1", forHTTPHeaderField: "Range")
+        let (probeData, probeResp) = try await session.data(for: probeReq)
+        let probeHTTP = try XCTUnwrap(probeResp as? HTTPURLResponse)
+        XCTAssertEqual(probeHTTP.statusCode, 206)
+        XCTAssertEqual(probeData, payload.prefix(2))
+        XCTAssertNotEqual(server.state, .installingPrompted)
+
+        // 3. Invalid Range -> 416 Range Not Satisfiable
+        var badRangeReq = URLRequest(url: URL(string: "http://127.0.0.1:\(server.activePort)/app.ipa")!)
+        badRangeReq.setValue("bytes=99999-100000", forHTTPHeaderField: "Range")
+        let (_, badRangeResp) = try await session.data(for: badRangeReq)
+        XCTAssertEqual((badRangeResp as? HTTPURLResponse)?.statusCode, 416)
+
+        // 4. Full GET /app.ipa -> exact payload match
+        let (fullData, fullResp) = try await session.data(from: URL(string: "http://127.0.0.1:\(server.activePort)/app.ipa")!)
+        XCTAssertEqual((fullResp as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertEqual(fullData, payload)
+
+        // 5. GET /install -> HTML with escaped title and itms-services redirect
+        let (htmlData, htmlResp) = try await session.data(from: URL(string: "http://127.0.0.1:\(server.activePort)/install")!)
+        XCTAssertEqual((htmlResp as? HTTPURLResponse)?.statusCode, 200)
+        let html = String(data: htmlData, encoding: .utf8) ?? ""
+        XCTAssertTrue(html.contains("OTA Test &lt;App&gt;"))
+        XCTAssertTrue(html.contains("itms-services://?action=download-manifest&url="))
+    }
+
+    func testPatchAppBundleRewritesPluginsLocalizedStringsAndCleansSignatures() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("tsign-v23patch-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let appDir = tmp.appendingPathComponent("Orig.app", isDirectory: true)
+        let pluginDir = appDir.appendingPathComponent("PlugIns/Share.appex", isDirectory: true)
+        let viLproj = appDir.appendingPathComponent("vi.lproj", isDirectory: true)
+        try FileManager.default.createDirectory(at: pluginDir.appendingPathComponent("_CodeSignature"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: appDir.appendingPathComponent("_CodeSignature"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: viLproj, withIntermediateDirectories: true)
+        try Data("old".utf8).write(to: appDir.appendingPathComponent("embedded.mobileprovision"))
+
+        let mainPlist: [String: Any] = [
+            "CFBundleDisplayName": "OrigApp",
+            "CFBundleIdentifier": "com.orig.app",
+            "CFBundleShortVersionString": "1.0",
+            "CFBundleExecutable": "Orig",
+            "CFBundleURLTypes": [["CFBundleURLSchemes": ["origscheme"]]]
+        ]
+        try PropertyListSerialization.data(fromPropertyList: mainPlist, format: .xml, options: 0)
+            .write(to: appDir.appendingPathComponent("Info.plist"))
+
+        let extPlist: [String: Any] = [
+            "CFBundleIdentifier": "com.orig.app.ShareExtension",
+            "WKCompanionAppBundleIdentifier": "com.orig.app",
+            "NSExtension": [
+                "NSExtensionFileProviderDocumentGroup": "group.com.orig.app",
+                "NSExtensionAttributes": ["WKAppBundleIdentifier": "com.orig.app.watchkitapp"]
+            ]
+        ]
+        try PropertyListSerialization.data(fromPropertyList: extPlist, format: .xml, options: 0)
+            .write(to: pluginDir.appendingPathComponent("Info.plist"))
+
+        let lprojPlist: [String: Any] = ["CFBundleDisplayName": "OrigApp VN"]
+        try PropertyListSerialization.data(fromPropertyList: lprojPlist, format: .xml, options: 0)
+            .write(to: viLproj.appendingPathComponent("InfoPlist.strings"))
+
+        ArchiveAndDebTool.cleanExistingSignatures(in: appDir)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: appDir.appendingPathComponent("_CodeSignature").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: pluginDir.appendingPathComponent("_CodeSignature").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: appDir.appendingPathComponent("embedded.mobileprovision").path))
+
+        var opts = SigningOptions()
+        opts.displayName = "ClonedApp"
+        opts.bundleIdentifier = "com.new.cloned"
+        opts.version = "2.3.0"
+        opts.enableGameMode = true
+        opts.removeURLSchemes = true
+        opts.forceEnableLiquidGlass = true
+        opts.updateLocalizedDisplayNames = true
+
+        let res = try ArchiveAndDebTool.patchAppBundle(at: appDir, options: opts)
+        XCTAssertEqual(res.finalBundleID, "com.new.cloned")
+        XCTAssertEqual(res.finalName, "ClonedApp")
+
+        let updatedMain = try XCTUnwrap(PropertyListSerialization.propertyList(
+            from: Data(contentsOf: appDir.appendingPathComponent("Info.plist")),
+            options: [],
+            format: nil
+        ) as? [String: Any])
+        XCTAssertEqual(updatedMain["GCSupportsGameMode"] as? Bool, true)
+        XCTAssertEqual(updatedMain["UIDesignRequiresCompatibility"] as? Bool, false)
+        XCTAssertEqual(updatedMain["CFBundleVersion"] as? String, "2.3.0")
+        XCTAssertNil(updatedMain["CFBundleURLTypes"])
+
+        let updatedExt = try XCTUnwrap(PropertyListSerialization.propertyList(
+            from: Data(contentsOf: pluginDir.appendingPathComponent("Info.plist")),
+            options: [],
+            format: nil
+        ) as? [String: Any])
+        XCTAssertEqual(updatedExt["CFBundleIdentifier"] as? String, "com.new.cloned.ShareExtension")
+        XCTAssertEqual(updatedExt["WKCompanionAppBundleIdentifier"] as? String, "com.new.cloned")
+        let nsExt = try XCTUnwrap(updatedExt["NSExtension"] as? [String: Any])
+        XCTAssertEqual(nsExt["NSExtensionFileProviderDocumentGroup"] as? String, "group.com.new.cloned")
+        let attrs = try XCTUnwrap(nsExt["NSExtensionAttributes"] as? [String: Any])
+        XCTAssertEqual(attrs["WKAppBundleIdentifier"] as? String, "com.new.cloned.watchkitapp")
+
+        let updatedLproj = NSDictionary(contentsOf: viLproj.appendingPathComponent("InfoPlist.strings"))
+        XCTAssertEqual(updatedLproj?["CFBundleDisplayName"] as? String, "ClonedApp")
+    }
+
+    func testMachOPatcherARM64eFixupSDK26AndEntitlementsMerge() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("tsign-macho-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        func appendBE32(_ v: UInt32, to d: inout Data) {
+            var be = v.bigEndian
+            d.append(Data(bytes: &be, count: 4))
+        }
+        func appendLE32(_ v: UInt32, to d: inout Data) {
+            var le = v.littleEndian
+            d.append(Data(bytes: &le, count: 4))
+        }
+
+        // 1. FAT binary with legacy arm64e slice (missing CPU_SUBTYPE_LIB64)
+        let sliceOffset: UInt32 = 64
+        var fat = Data()
+        appendBE32(0xCAFEBABE, to: &fat) // FAT_MAGIC
+        appendBE32(1, to: &fat)          // nfat_arch = 1
+        appendBE32(0x0100000C, to: &fat) // CPU_TYPE_ARM64
+        appendBE32(0x00000002, to: &fat) // CPU_SUBTYPE_ARM64E (missing 0x80000000)
+        appendBE32(sliceOffset, to: &fat)
+        appendBE32(64, to: &fat)         // size
+        appendBE32(14, to: &fat)         // align
+        fat.append(Data(count: Int(sliceOffset) - fat.count))
+
+        // mach_header_64 at offset 64
+        appendLE32(0xFEEDFACF, to: &fat) // MH_MAGIC_64
+        appendLE32(0x0100000C, to: &fat) // cputype
+        appendLE32(0x00000002, to: &fat) // cpusubtype
+        appendLE32(0x00000006, to: &fat) // MH_DYLIB
+        appendLE32(0, to: &fat)          // ncmds
+        appendLE32(0, to: &fat)          // sizeofcmds
+        appendLE32(0, to: &fat)          // flags
+        appendLE32(0, to: &fat)          // reserved
+        fat.append(Data(count: 32))
+
+        let fatURL = tmp.appendingPathComponent("legacy_arm64e.dylib")
+        try fat.write(to: fatURL)
+        XCTAssertTrue(MachOPatcher.fixupARM64eSlice(at: fatURL))
+        let patchedFat = try Data(contentsOf: fatURL)
+        let fatSubtypeBE = patchedFat.withUnsafeBytes { UInt32(bigEndian: $0.load(fromByteOffset: 12, as: UInt32.self)) }
+        let machSubtypeLE = patchedFat.withUnsafeBytes { $0.load(fromByteOffset: Int(sliceOffset) + 8, as: UInt32.self) }
+        XCTAssertEqual(fatSubtypeBE, 0x80000002)
+        XCTAssertEqual(machSubtypeLE, 0x80000002)
+
+        // 2. Thin 64-bit Mach-O with LC_BUILD_VERSION + LC_CODE_SIGNATURE (entitlements)
+        let entPlist: [String: Any] = [
+            "keychain-access-groups": ["OLDTEAM123.com.orig.app", "com.apple.token"]
+        ]
+        let entXML = try PropertyListSerialization.data(fromPropertyList: entPlist, format: .xml, options: 0)
+        var csBlob = Data()
+        appendBE32(0xFADE0CC0, to: &csBlob) // CSMAGIC_EMBEDDED_SIGNATURE
+        let blobHeaderSize: UInt32 = 12 + 8 // superblob + 1 index entry
+        let entBlobLen = UInt32(8 + entXML.count)
+        appendBE32(blobHeaderSize + entBlobLen, to: &csBlob)
+        appendBE32(1, to: &csBlob)          // count = 1
+        appendBE32(5, to: &csBlob)          // CSSLOT_ENTITLEMENTS
+        appendBE32(blobHeaderSize, to: &csBlob)
+        appendBE32(0xFADE7171, to: &csBlob) // CSMAGIC_EMBEDDED_ENTITLEMENTS
+        appendBE32(entBlobLen, to: &csBlob)
+        csBlob.append(entXML)
+
+        var thin = Data()
+        let lcBuildSize: UInt32 = 24
+        let lcCsSize: UInt32 = 16
+        let csDataOffset: UInt32 = 32 + lcBuildSize + lcCsSize
+        appendLE32(0xFEEDFACF, to: &thin)
+        appendLE32(0x0100000C, to: &thin)
+        appendLE32(0, to: &thin)
+        appendLE32(2, to: &thin)           // MH_EXECUTE
+        appendLE32(2, to: &thin)           // ncmds = 2
+        appendLE32(lcBuildSize + lcCsSize, to: &thin)
+        appendLE32(0, to: &thin)
+        appendLE32(0, to: &thin)
+        // LC_BUILD_VERSION
+        appendLE32(0x32, to: &thin)
+        appendLE32(lcBuildSize, to: &thin)
+        appendLE32(2, to: &thin)           // PLATFORM_IOS
+        appendLE32(0x00100000, to: &thin)  // minos 16.0
+        appendLE32(0x00120000, to: &thin)  // sdk 18.0
+        appendLE32(0, to: &thin)           // ntools
+        // LC_CODE_SIGNATURE
+        appendLE32(0x1D, to: &thin)
+        appendLE32(lcCsSize, to: &thin)
+        appendLE32(csDataOffset, to: &thin)
+        appendLE32(UInt32(csBlob.count), to: &thin)
+        thin.append(csBlob)
+
+        let thinURL = tmp.appendingPathComponent("app_bin")
+        try thin.write(to: thinURL)
+
+        XCTAssertTrue(MachOPatcher.patchSDKTo26(at: thinURL))
+        let patchedThin = try Data(contentsOf: thinURL)
+        let patchedSDK = patchedThin.withUnsafeBytes { $0.load(fromByteOffset: 32 + 16, as: UInt32.self) }
+        XCTAssertEqual(patchedSDK, 0x001A0000)
+
+        let extractedEnt = try XCTUnwrap(MachOPatcher.extractEmbeddedEntitlements(at: thinURL))
+        let mergedData = try MachOPatcher.mergeEntitlements(
+            binaryEntitlementsXML: extractedEnt,
+            provisionEntitlements: [
+                "application-identifier": "NEWTEAM999.*",
+                "com.apple.developer.team-identifier": "NEWTEAM999",
+                "get-task-allow": true
+            ],
+            teamID: "NEWTEAM999",
+            bundleID: "com.tsign.cloned"
+        )
+        let mergedDict = try XCTUnwrap(PropertyListSerialization.propertyList(from: mergedData, options: [], format: nil) as? [String: Any])
+        XCTAssertEqual(mergedDict["application-identifier"] as? String, "NEWTEAM999.com.tsign.cloned")
+        let groups = try XCTUnwrap(mergedDict["keychain-access-groups"] as? [String])
+        XCTAssertTrue(groups.contains("NEWTEAM999.com.orig.app"))
+        XCTAssertTrue(groups.contains("NEWTEAM999.com.tsign.cloned"))
+        XCTAssertFalse(groups.contains("com.apple.token"))
+    }
+
+    func testFastSelectiveMetadataAndDebBundleExtraction() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("tsign-fastipa-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let payload = tmp.appendingPathComponent("Payload", isDirectory: true)
+        let appDir = payload.appendingPathComponent("FastDemo.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: appDir.appendingPathComponent("PlugIns/Widget.appex"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: appDir.appendingPathComponent("Watch/Watch.app"), withIntermediateDirectories: true)
+        let info: [String: Any] = [
+            "CFBundleDisplayName": "Fast Demo",
+            "CFBundleIdentifier": "com.tsign.fastdemo",
+            "CFBundleShortVersionString": "3.1.4",
+            "MinimumOSVersion": "15.0",
+            "CFBundleExecutable": "FastDemo"
+        ]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .binary, options: 0)
+            .write(to: appDir.appendingPathComponent("Info.plist"))
+        try Data(count: 256_000).write(to: appDir.appendingPathComponent("big_asset.dat"))
+
+        let ipaURL = tmp.appendingPathComponent("FastDemo.ipa")
+        try ArchiveAndDebTool.compressDirectory(payload, to: ipaURL, level: .fast, shouldKeepParent: true)
+
+        let meta = try ArchiveAndDebTool.extractMetadataFast(from: ipaURL, tempRoot: tmp)
+        XCTAssertEqual(meta.displayName, "Fast Demo")
+        XCTAssertEqual(meta.bundleIdentifier, "com.tsign.fastdemo")
+        XCTAssertEqual(meta.version, "3.1.4")
+        XCTAssertEqual(meta.minOSVersion, "15.0")
+        XCTAssertTrue(meta.hasWatchApp)
+        XCTAssertEqual(meta.pluginCount, 1)
+        XCTAssertNotNil(meta.sha256)
+
+        // Verify .bundle extraction from rootless var/jb .deb tar
+        var tarData = Data()
+        func addTarEntry(path: String, content: Data) {
+            var header = Data(count: 512)
+            let pBytes = Array(path.utf8)
+            header.replaceSubrange(0..<min(100, pBytes.count), with: pBytes.prefix(100))
+            let octalSize = String(format: "%011o", content.count) + "\0"
+            let sBytes = Array(octalSize.utf8)
+            header.replaceSubrange(124..<(124 + sBytes.count), with: sBytes)
+            header[156] = 0x30
+            tarData.append(header)
+            tarData.append(content)
+            let pad = (512 - (content.count % 512)) % 512
+            if pad > 0 { tarData.append(Data(count: pad)) }
+        }
+        addTarEntry(path: "var/jb/Library/Application Support/MyTweak.bundle/Info.plist", content: Data("plist".utf8))
+        tarData.append(Data(count: 1024))
+
+        var deb = Data("!<arch>\n".utf8)
+        let arName = "data.tar        ".padding(toLength: 16, withPad: " ", startingAt: 0)
+        let arMeta = "0           0     0     100644  "
+        let arSize = String(tarData.count).padding(toLength: 10, withPad: " ", startingAt: 0)
+        deb.append(Data("\(arName)\(arMeta)\(arSize)`\n".utf8))
+        deb.append(tarData)
+
+        let debURL = tmp.appendingPathComponent("rootless.deb")
+        try deb.write(to: debURL)
+        let extracted = try ArchiveAndDebTool.extractTweaksFromDeb(debURL: debURL, into: tmp.appendingPathComponent("deb-bundle"))
+        XCTAssertEqual(extracted.count, 1)
+        XCTAssertEqual(extracted.first?.lastPathComponent, "MyTweak.bundle")
+    }
+
+    func testUpdateManagerSHA256DualFeedAndLegacyCodableCompat() throws {
+        let validHash = String(repeating: "a", count: 64)
+        XCTAssertEqual(AppUpdateManager.extractSHA256(from: "Release notes\nSHA-256: `\(validHash)`"), validHash)
+        XCTAssertNil(AppUpdateManager.extractSHA256(from: "No checksum here"))
+
+        let older = AppReleaseUpdate(version: "2.2.0", tagName: "v2.2.0", title: "2.2.0", releaseNotes: "", downloadURL: URL(string: "https://example.com/2.2.ipa")!)
+        let newer = AppReleaseUpdate(version: "2.3.0", tagName: "v2.3.0", title: "2.3.0", releaseNotes: "", downloadURL: URL(string: "https://example.com/2.3.ipa")!)
+        XCTAssertEqual(AppUpdateManager.pickNewestRelease([older, newer])?.version, "2.3.0")
+
+        // Verify legacy v2.2.0 SigningDefaults JSON decodes cleanly with new v2.3.0 defaults
+        let legacyJSON = #"{"ppqProtection":true,"ppqSuffix":"abc","defaultCompression":1,"forceFileSharingDefault":false}"#
+        let decoded = try JSONDecoder().decode(SigningDefaults.self, from: Data(legacyJSON.utf8))
+        XCTAssertTrue(decoded.ppqProtection)
+        XCTAssertEqual(decoded.ppqSuffix, "abc")
+        XCTAssertEqual(decoded.otaServerMode, .semiLocal)
+        XCTAssertTrue(decoded.onlyUseLocalhost)
+        XCTAssertTrue(decoded.fixupARM64eDefault)
+
+        // Verify ESign source export round-trips back through SourceImportParser
+        let exported = SourceEngine.exportESignSourceString(sources: [
+            RepoSource(name: "A", url: "https://apps.altstore.io"),
+            RepoSource(name: "B", url: "https://ipa.cypwn.xyz/cypwn.json")
+        ])
+        XCTAssertTrue(exported.hasPrefix("source["))
+        let reparsed = SourceImportParser.parse(exported)
+        XCTAssertEqual(reparsed.urls, ["https://apps.altstore.io", "https://ipa.cypwn.xyz/cypwn.json"])
+
+        // Verify dylib load path builder handles @rpath + /Frameworks/ correctly
+        XCTAssertEqual(TSignEngine.makeDylibLoadPath(fileName: "Tweak.dylib", injectPath: .rpath, injectFolder: .frameworks), "@rpath/Tweak.dylib")
+        XCTAssertEqual(TSignEngine.makeDylibLoadPath(fileName: "Tweak.dylib", injectPath: .executablePath, injectFolder: .frameworks), "@executable_path/Frameworks/Tweak.dylib")
+        XCTAssertEqual(TSignEngine.makeDylibLoadPath(fileName: "Tweak.dylib", injectPath: .executablePath, injectFolder: .root), "@executable_path/Tweak.dylib")
+    }
+
+    func testPKCS12MetadataAndProvisionMatchCheck() throws {
+        let p12Data = try XCTUnwrap(
+            MobileProvisionParser._createPBES2PKCS12ForTesting(commonName: "Apple Dev Test", password: "pass1")
+        )
+        let meta = try XCTUnwrap(MobileProvisionParser.inspectPKCS12Metadata(data: p12Data, password: "pass1"))
+        XCTAssertEqual(meta.subject, "Apple Dev Test")
+        XCTAssertFalse(meta.isExpired)
+        let leafDER = try XCTUnwrap(meta.leafCertificateDER)
+
+        let matchingProfile = ParsedProvisionProfile(
+            name: "Match",
+            teamName: "Team",
+            teamID: "ABCDE12345",
+            appIDName: "*",
+            profileType: "Ad-Hoc",
+            creationDate: Date(),
+            expirationDate: Date().addingTimeInterval(86400 * 30),
+            isWildcard: true,
+            provisionedDevices: [],
+            entitlementsText: "",
+            entitlementsSummary: [:],
+            developerCertificateHashes: [leafDER]
+        )
+        XCTAssertTrue(MobileProvisionParser.verifyCertificateMatchesProvision(p12Data: p12Data, password: "pass1", provisionProfile: matchingProfile))
+
+        let mismatchingProfile = ParsedProvisionProfile(
+            name: "Mismatch",
+            teamName: "Team",
+            teamID: "ABCDE12345",
+            appIDName: "*",
+            profileType: "Ad-Hoc",
+            creationDate: Date(),
+            expirationDate: Date().addingTimeInterval(86400 * 30),
+            isWildcard: true,
+            provisionedDevices: [],
+            entitlementsText: "",
+            entitlementsSummary: [:],
+            developerCertificateHashes: [Data([0x30, 0x82, 0x01, 0x02])]
+        )
+        XCTAssertFalse(MobileProvisionParser.verifyCertificateMatchesProvision(p12Data: p12Data, password: "pass1", provisionProfile: mismatchingProfile))
+    }
+
+    @MainActor
+    func testRealSigningWithCertZipEmbedsMobileProvisionWhenEnabled() async throws {
+        guard let zipPath = ProcessInfo.processInfo.environment["TSIGN_REAL_CERT_ZIP"],
+              !zipPath.isEmpty,
+              FileManager.default.fileExists(atPath: zipPath),
+              let ipaPath = ProcessInfo.processInfo.environment["TSIGN_REAL_IPA"],
+              !ipaPath.isEmpty,
+              FileManager.default.fileExists(atPath: ipaPath) else {
+            return
+        }
+
+        let store = WorkspaceStore.shared
+        let cert = try MobileProvisionParser.importCertificatePack(from: URL(fileURLWithPath: zipPath), into: store)
+        defer { store.deleteCertificate(cert) }
+
+        let imported = try await ArchiveAndDebTool.importIPAAsync(from: URL(fileURLWithPath: ipaPath), into: store)
+        defer { store.deleteIPA(imported) }
+
+        // 1. Default sign (removeProvisioningAfterSign = false) MUST embed embedded.mobileprovision
+        var optsKeep = SigningOptions()
+        optsKeep.removeProvisioningAfterSign = false
+        optsKeep.adHocSign = false
+        optsKeep.signingMode = .certificate
+        let signedKeep = try await TSignEngine.shared.signIPA(item: imported, certificate: cert, options: optsKeep, store: store)
+        defer { store.deleteIPA(signedKeep) }
+
+        let tmp1 = FileManager.default.temporaryDirectory.appendingPathComponent("verify-sign-keep-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp1, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp1) }
+        try FileManager.default.unzipItem(at: store.ipaURL(for: signedKeep), to: tmp1)
+        let appDir1 = try ArchiveAndDebTool.findPayloadApp(in: tmp1)
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: appDir1.appendingPathComponent("embedded.mobileprovision").path),
+            "CRITICAL REGRESSION: embedded.mobileprovision missing after signing!"
+        )
+        let codeRes1URL = appDir1.appendingPathComponent("_CodeSignature/CodeResources")
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: codeRes1URL.path),
+            "Missing _CodeSignature/CodeResources after signing!"
+        )
+        let codeRes1Text = try String(contentsOf: codeRes1URL, encoding: .utf8)
+        XCTAssertTrue(
+            codeRes1Text.contains("embedded.mobileprovision"),
+            "CRITICAL REGRESSION: _CodeSignature/CodeResources must hash embedded.mobileprovision!"
+        )
+
+        // Verify main executable AND any nested PlugIns/*.appex got concrete per-bundle application-identifier
+        if let mainInfo = try? PropertyListSerialization.propertyList(
+            from: Data(contentsOf: appDir1.appendingPathComponent("Info.plist")),
+            options: [],
+            format: nil
+        ) as? [String: Any],
+           let mainExec = mainInfo["CFBundleExecutable"] as? String,
+           let mainBundleID = mainInfo["CFBundleIdentifier"] as? String,
+           let mainEntData = MachOPatcher.extractEmbeddedEntitlements(at: appDir1.appendingPathComponent(mainExec)),
+           let mainEnt = try? PropertyListSerialization.propertyList(from: mainEntData, options: [], format: nil) as? [String: Any] {
+            if cert.isWildcard, let appID = mainEnt["application-identifier"] as? String {
+                XCTAssertEqual(appID, "\(cert.teamID).\(mainBundleID)")
+                XCTAssertFalse(appID.hasSuffix(".*"), "Wildcard application-identifier must be expanded to concrete bundle ID")
+            }
+        }
+        let plugInsDir1 = appDir1.appendingPathComponent("PlugIns")
+        if let appexList = try? FileManager.default.contentsOfDirectory(at: plugInsDir1, includingPropertiesForKeys: nil) {
+            for appex in appexList where appex.pathExtension.lowercased() == "appex" {
+                if let extInfo = try? PropertyListSerialization.propertyList(
+                    from: Data(contentsOf: appex.appendingPathComponent("Info.plist")),
+                    options: [],
+                    format: nil
+                ) as? [String: Any],
+                   let extExec = extInfo["CFBundleExecutable"] as? String,
+                   let extBundleID = extInfo["CFBundleIdentifier"] as? String,
+                   let extEntData = MachOPatcher.extractEmbeddedEntitlements(at: appex.appendingPathComponent(extExec)),
+                   let extEnt = try? PropertyListSerialization.propertyList(from: extEntData, options: [], format: nil) as? [String: Any] {
+                    if cert.isWildcard, let extAppID = extEnt["application-identifier"] as? String {
+                        XCTAssertEqual(extAppID, "\(cert.teamID).\(extBundleID)", "Extension must receive its own application-identifier, not the parent app's!")
+                    }
+                }
+            }
+        }
+
+        // 2. Explicit removeProvisioningAfterSign = true MUST exclude embedded.mobileprovision
+        var optsStrip = SigningOptions()
+        optsStrip.removeProvisioningAfterSign = true
+        optsStrip.adHocSign = false
+        optsStrip.signingMode = .certificate
+        let signedStrip = try await TSignEngine.shared.signIPA(item: imported, certificate: cert, options: optsStrip, store: store)
+        defer { store.deleteIPA(signedStrip) }
+
+        let tmp2 = FileManager.default.temporaryDirectory.appendingPathComponent("verify-sign-strip-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp2, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp2) }
+        try FileManager.default.unzipItem(at: store.ipaURL(for: signedStrip), to: tmp2)
+        let appDir2 = try ArchiveAndDebTool.findPayloadApp(in: tmp2)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: appDir2.appendingPathComponent("embedded.mobileprovision").path),
+            "Expected embedded.mobileprovision to be stripped when removeProvisioningAfterSign == true"
+        )
+        let codeRes2Text = try String(contentsOf: appDir2.appendingPathComponent("_CodeSignature/CodeResources"), encoding: .utf8)
+        XCTAssertFalse(
+            codeRes2Text.contains("embedded.mobileprovision"),
+            "CodeResources must not reference embedded.mobileprovision when stripped"
+        )
+    }
+
+    // MARK: - Adversarial Hardening Tests (Review Round Fixes)
+
+    func testMachOPatcherEdgeCasesExplicitProfileAndNoSDKDowngrade() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("tsign-macho-adv-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        func appendLE32(_ v: UInt32, to d: inout Data) {
+            var le = v.littleEndian
+            d.append(Data(bytes: &le, count: 4))
+        }
+
+        // 1. Thin 64-bit arm64e binary missing CPU_SUBTYPE_LIB64 must be patched
+        var thinArm64e = Data()
+        appendLE32(0xFEEDFACF, to: &thinArm64e) // MH_MAGIC_64
+        appendLE32(0x0100000C, to: &thinArm64e) // CPU_TYPE_ARM64
+        appendLE32(0x00000002, to: &thinArm64e) // CPU_SUBTYPE_ARM64E (missing 0x80000000)
+        appendLE32(0x00000006, to: &thinArm64e) // MH_DYLIB
+        appendLE32(1, to: &thinArm64e)          // ncmds = 1
+        appendLE32(24, to: &thinArm64e)         // sizeofcmds = 24
+        appendLE32(0, to: &thinArm64e)
+        appendLE32(0, to: &thinArm64e)
+        // LC_BUILD_VERSION with SDK 26.2.0 (0x001A0200) — must NOT be downgraded to 26.0.0!
+        appendLE32(0x32, to: &thinArm64e)
+        appendLE32(24, to: &thinArm64e)
+        appendLE32(2, to: &thinArm64e)
+        appendLE32(0x00100000, to: &thinArm64e)
+        appendLE32(0x001A0200, to: &thinArm64e) // SDK 26.2
+        appendLE32(0, to: &thinArm64e)
+
+        let thinURL = tmp.appendingPathComponent("thin_arm64e.dylib")
+        try thinArm64e.write(to: thinURL)
+
+        XCTAssertTrue(MachOPatcher.fixupARM64eSlice(at: thinURL))
+        let afterArm64e = try Data(contentsOf: thinURL)
+        let subtype = afterArm64e.withUnsafeBytes { $0.load(fromByteOffset: 8, as: UInt32.self) }
+        XCTAssertEqual(subtype, 0x80000002)
+
+        // SDK 26.2 must NOT be downgraded to 26.0
+        XCTAssertFalse(MachOPatcher.patchSDKTo26(at: thinURL))
+        let afterSDK = try Data(contentsOf: thinURL)
+        let sdkVal = afterSDK.withUnsafeBytes { $0.load(fromByteOffset: 32 + 16, as: UInt32.self) }
+        XCTAssertEqual(sdkVal, 0x001A0200)
+
+        // 2. Wildcard profile strips invalid "*" associated-domains and "*" icloud containers
+        let binEntXML = try PropertyListSerialization.data(
+            fromPropertyList: ["keychain-access-groups": ["OLDTEAM123.com.orig.app", "OLDTEAM123.shared"]],
+            format: .xml,
+            options: 0
+        )
+        let wildcardMerged = try MachOPatcher.mergeEntitlements(
+            binaryEntitlementsXML: binEntXML,
+            provisionEntitlements: [
+                "application-identifier": "NEWTEAM999.*",
+                "keychain-access-groups": ["NEWTEAM999.*"],
+                "com.apple.developer.associated-domains": "*",
+                "com.apple.developer.icloud-container-identifiers": ["*"]
+            ],
+            teamID: "NEWTEAM999",
+            bundleID: "com.tsign.app"
+        )
+        let wildcardDict = try XCTUnwrap(PropertyListSerialization.propertyList(from: wildcardMerged, options: [], format: nil) as? [String: Any])
+        XCTAssertNil(wildcardDict["com.apple.developer.associated-domains"])
+        XCTAssertNil(wildcardDict["com.apple.developer.icloud-container-identifiers"])
+        XCTAssertEqual(wildcardDict["application-identifier"] as? String, "NEWTEAM999.com.tsign.app")
+
+        // 3. Explicit App ID profile MUST NOT inject unauthorized binary keychain groups
+        let explicitMerged = try MachOPatcher.mergeEntitlements(
+            binaryEntitlementsXML: binEntXML,
+            provisionEntitlements: [
+                "application-identifier": "NEWTEAM999.com.explicit.app",
+                "keychain-access-groups": ["NEWTEAM999.com.explicit.app"]
+            ],
+            teamID: "NEWTEAM999",
+            bundleID: "com.explicit.app"
+        )
+        let explicitDict = try XCTUnwrap(PropertyListSerialization.propertyList(from: explicitMerged, options: [], format: nil) as? [String: Any])
+        let explicitGroups = try XCTUnwrap(explicitDict["keychain-access-groups"] as? [String])
+        XCTAssertEqual(explicitGroups, ["NEWTEAM999.com.explicit.app"])
+        XCTAssertFalse(explicitGroups.contains("NEWTEAM999.com.orig.app"))
+        XCTAssertFalse(explicitGroups.contains("NEWTEAM999.shared"))
+    }
+
+    @MainActor
+    func testLocalOTATailRangeProbeDoesNotPrematurelyComplete() async throws {
+        let store = WorkspaceStore.shared
+        let dummyID = UUID()
+        let fileName = "ota-tail-\(dummyID.uuidString).ipa"
+        let ipaURL = store.signedDir.appendingPathComponent(fileName)
+        let payload = Data((0..<262_144).map { UInt8($0 % 251) })
+        try payload.write(to: ipaURL)
+        defer { try? FileManager.default.removeItem(at: ipaURL) }
+
+        let item = LocalIPAItem(
+            id: dummyID,
+            displayName: "Tail Probe App",
+            bundleIdentifier: "com.tsign.tailprobe",
+            version: "1.0.0",
+            fileSize: Int64(payload.count),
+            ipaFileName: fileName,
+            isSigned: true
+        )
+
+        let server = LocalOTAServer.shared
+        try server.start(for: item, mode: .semiLocal, store: store)
+        defer { server.stop() }
+
+        for _ in 0..<30 {
+            if server.activePort > 0 { break }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertGreaterThan(server.activePort, 0)
+
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+
+        // Simulate iOS installd reading the ZIP EOCD tail (last 4096 bytes) first
+        var tailReq = URLRequest(url: URL(string: "http://127.0.0.1:\(server.activePort)/app.ipa")!)
+        tailReq.setValue("bytes=\(payload.count - 4096)-\(payload.count - 1)", forHTTPHeaderField: "Range")
+        let (tailData, tailResp) = try await session.data(for: tailReq)
+        XCTAssertEqual((tailResp as? HTTPURLResponse)?.statusCode, 206)
+        XCTAssertEqual(tailData, payload.suffix(4096))
+
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertNotEqual(server.state, .installingPrompted, "Tail ZIP EOCD range probe must NOT falsely mark entire IPA as 100% transferred!")
+
+        // Full GET afterward MUST mark installingPrompted
+        let (fullData, fullResp) = try await session.data(from: URL(string: "http://127.0.0.1:\(server.activePort)/app.ipa")!)
+        XCTAssertEqual((fullResp as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertEqual(fullData, payload)
+
+        for _ in 0..<20 {
+            if server.state == .installingPrompted { break }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertEqual(server.state, .installingPrompted)
+    }
+
+    @MainActor
+    func testWiFiUploaderSanitizesNamesStreamsFileAndRejectsTruncatedUpload() async throws {
+        // 1. Filename traversal sanitization
+        XCTAssertEqual(WiFiUploaderServer.sanitizeUploadFileName("../../etc/evil.ipa"), "evil.ipa")
+        XCTAssertEqual(WiFiUploaderServer.sanitizeUploadFileName("C:\\Users\\test\\Tweak.dylib"), "Tweak.dylib")
+        XCTAssertTrue(WiFiUploaderServer.sanitizeUploadFileName("..").hasPrefix("uploaded-"))
+        XCTAssertTrue(WiFiUploaderServer.sanitizeUploadFileName("").hasPrefix("uploaded-"))
+
+        let tmpRoot = FileManager.default.temporaryDirectory.appendingPathComponent("tsign-wifi-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+        let testStore = WorkspaceStore(baseDirectory: tmpRoot)
+
+        let server = WiFiUploaderServer()
+        server.start(port: 0, store: testStore)
+        defer { server.stop() }
+
+        for _ in 0..<30 {
+            if server.activePort > 0 { break }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertGreaterThan(server.activePort, 0)
+
+        // 2. Valid multi-chunk streaming upload (512KB .dylib uploaded twice -> deduplicated in tweaks)
+        let payload = Data((0..<524_288).map { UInt8($0 % 239) })
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+
+        for _ in 0..<2 {
+            var req = URLRequest(url: URL(string: "http://127.0.0.1:\(server.activePort)/upload")!)
+            req.httpMethod = "POST"
+            req.setValue("StreamTest.dylib", forHTTPHeaderField: "X-File-Name")
+            req.setValue("\(payload.count)", forHTTPHeaderField: "Content-Length")
+            req.httpBody = payload
+            let (_, resp) = try await session.data(for: req)
+            XCTAssertEqual((resp as? HTTPURLResponse)?.statusCode, 200)
+        }
+
+        let savedDylib = testStore.tweaksDir.appendingPathComponent("StreamTest.dylib")
+        XCTAssertEqual(try Data(contentsOf: savedDylib), payload)
+        XCTAssertEqual(testStore.tweaks.filter { $0.fileName == "StreamTest.dylib" }.count, 1, "Re-uploading same tweak filename must upsert, not duplicate")
+
+        // 3. Aborted / truncated upload must NOT be imported into tweaksDir
+        let conn = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: server.activePort)!, using: .tcp)
+        let sentTruncated = expectation(description: "truncated upload sent and closed")
+        conn.stateUpdateHandler = { state in
+            if case .ready = state {
+                let rawHTTP = "POST /upload HTTP/1.1\r\nHost: 127.0.0.1\r\nX-File-Name: Truncated.dylib\r\nContent-Length: 50000\r\n\r\nPARTIAL_BYTES_ONLY"
+                conn.send(content: Data(rawHTTP.utf8), isComplete: true, completion: .contentProcessed { _ in
+                    conn.cancel()
+                    sentTruncated.fulfill()
+                })
+            }
+        }
+        conn.start(queue: DispatchQueue(label: "test.wifi.truncated"))
+        await fulfillment(of: [sentTruncated], timeout: 3.0)
+        try? await Task.sleep(nanoseconds: 250_000_000)
+
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: testStore.tweaksDir.appendingPathComponent("Truncated.dylib").path),
+            "Truncated/aborted upload must be discarded, not imported!"
+        )
+    }
+
+    func testPluginPrefixSafetyCustomIconOmitIconNameAndDebLongTarPath() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("tsign-prefix-tar-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let appDir = tmp.appendingPathComponent("PrefixApp.app", isDirectory: true)
+        let pluginGood = appDir.appendingPathComponent("PlugIns/Good.appex", isDirectory: true)
+        let pluginUnrelated = appDir.appendingPathComponent("PlugIns/AppleLike.appex", isDirectory: true)
+        try FileManager.default.createDirectory(at: pluginGood, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: pluginUnrelated, withIntermediateDirectories: true)
+
+        let mainInfo: [String: Any] = [
+            "CFBundleDisplayName": "App",
+            "CFBundleIdentifier": "com.app",
+            "CFBundleShortVersionString": "1.0",
+            "CFBundleExecutable": "App",
+            "CFBundleIconName": "AppIcon"
+        ]
+        try PropertyListSerialization.data(fromPropertyList: mainInfo, format: .xml, options: 0)
+            .write(to: appDir.appendingPathComponent("Info.plist"))
+        try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "com.app.share"], format: .xml, options: 0)
+            .write(to: pluginGood.appendingPathComponent("Info.plist"))
+        try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "com.apple.widget"], format: .xml, options: 0)
+            .write(to: pluginUnrelated.appendingPathComponent("Info.plist"))
+
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 60, height: 60))
+        let iconPNG = renderer.pngData { ctx in
+            UIColor.systemCyan.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 60, height: 60))
+        }
+
+        var opts = SigningOptions()
+        opts.bundleIdentifier = "com.new"
+        opts.customIconData = iconPNG
+        _ = try ArchiveAndDebTool.patchAppBundle(at: appDir, options: opts)
+
+        let goodUpdated = try XCTUnwrap(PropertyListSerialization.propertyList(
+            from: Data(contentsOf: pluginGood.appendingPathComponent("Info.plist")), options: [], format: nil
+        ) as? [String: Any])
+        XCTAssertEqual(goodUpdated["CFBundleIdentifier"] as? String, "com.new.share")
+
+        let unrelatedUpdated = try XCTUnwrap(PropertyListSerialization.propertyList(
+            from: Data(contentsOf: pluginUnrelated.appendingPathComponent("Info.plist")), options: [], format: nil
+        ) as? [String: Any])
+        XCTAssertEqual(unrelatedUpdated["CFBundleIdentifier"] as? String, "com.apple.widget", "Prefix rewrite must NOT corrupt com.apple.widget when renaming com.app!")
+
+        let mainUpdated = try XCTUnwrap(PropertyListSerialization.propertyList(
+            from: Data(contentsOf: appDir.appendingPathComponent("Info.plist")), options: [], format: nil
+        ) as? [String: Any])
+        let primaryIcon = try XCTUnwrap((mainUpdated["CFBundleIcons"] as? [String: Any])?["CFBundlePrimaryIcon"] as? [String: Any])
+        XCTAssertNil(primaryIcon["CFBundleIconName"], "Loose PNG custom icons must omit CFBundleIconName so SpringBoard uses CFBundleIconFiles instead of missing Assets.car entry")
+        XCTAssertNil(mainUpdated["CFBundleIconName"])
+
+        // GNU LongLink ('L') >100-char rootless path + traversal rejection in .deb tar
+        var tarData = Data()
+        func appendTarRecord(name: String, typeFlag: UInt8, content: Data) {
+            var hdr = Data(count: 512)
+            let nBytes = Array(name.utf8)
+            hdr.replaceSubrange(0..<min(100, nBytes.count), with: nBytes.prefix(100))
+            let octal = String(format: "%011o", content.count) + "\0"
+            hdr.replaceSubrange(124..<(124 + octal.utf8.count), with: Array(octal.utf8))
+            hdr[156] = typeFlag
+            tarData.append(hdr)
+            tarData.append(content)
+            let pad = (512 - (content.count % 512)) % 512
+            if pad > 0 { tarData.append(Data(count: pad)) }
+        }
+        let longPath = "var/jb/Library/Application Support/VeryLongRootlessTweakDirectoryNameForTestingExceeding100Chars/LongTweak.bundle/Info.plist"
+        XCTAssertGreaterThan(longPath.utf8.count, 100)
+        appendTarRecord(name: "././@LongLink", typeFlag: 0x4C, content: Data((longPath + "\0").utf8))
+        appendTarRecord(name: String(longPath.prefix(99)), typeFlag: 0x30, content: Data("ok".utf8))
+        appendTarRecord(name: "../../escape.dylib", typeFlag: 0x30, content: Data("bad".utf8))
+        tarData.append(Data(count: 1024))
+
+        var deb = Data("!<arch>\n".utf8)
+        let arName = "data.tar        ".padding(toLength: 16, withPad: " ", startingAt: 0)
+        let arMeta = "0           0     0     100644  "
+        let arSize = String(tarData.count).padding(toLength: 10, withPad: " ", startingAt: 0)
+        deb.append(Data("\(arName)\(arMeta)\(arSize)`\n".utf8))
+        deb.append(tarData)
+
+        let debURL = tmp.appendingPathComponent("longpath.deb")
+        try deb.write(to: debURL)
+        let outDir = tmp.appendingPathComponent("deb-long-out")
+        let extracted = try ArchiveAndDebTool.extractTweaksFromDeb(debURL: debURL, into: outDir)
+        XCTAssertEqual(extracted.map(\.lastPathComponent), ["LongTweak.bundle"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("escape.dylib").path))
+    }
+
+    @MainActor
+    func testConvertPEMToPKCS12PreservesIntermediateCAChain() throws {
+        let chain = try XCTUnwrap(
+            MobileProvisionParser._createTestPEMChainForTesting(leafCN: "*.tsign.local", caCN: "T-Sign Intermediate CA")
+        )
+        let p12Data = try XCTUnwrap(
+            MobileProvisionParser.convertPEMToPKCS12(
+                certPEM: chain.certPEM,
+                caPEM: chain.caPEM,
+                keyPEM: chain.keyPEM,
+                password: "tsign"
+            )
+        )
+        var items: CFArray?
+        let status = SecPKCS12Import(p12Data as CFData, [kSecImportExportPassphrase as String: "tsign"] as CFDictionary, &items)
+        XCTAssertEqual(status, errSecSuccess)
+        let arr = try XCTUnwrap(items as? [[String: Any]])
+        let first = try XCTUnwrap(arr.first)
+        let certChain = try XCTUnwrap(first[kSecImportItemCertChain as String] as? [SecCertificate])
+        XCTAssertGreaterThanOrEqual(certChain.count, 2, "PKCS#12 must embed intermediate CA chain alongside leaf cert!")
+
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("tsign-tls-chain-\(UUID().uuidString).p12")
+        try p12Data.write(to: tmp)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        XCTAssertNotNil(LocalOTAServer.loadBackloopIdentity(customP12URL: tmp, password: "tsign"))
+
+        // Malformed PEM returns nil cleanly
+        XCTAssertNil(MobileProvisionParser.convertPEMToPKCS12(certPEM: "invalid", caPEM: "invalid", keyPEM: "invalid", password: "tsign"))
+    }
+
+    @MainActor
+    func testImportCertificatePackAsyncSucceedsRejectsNonCertZipAndPromptsUnknownPassword() async throws {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("tsign-async-certpack-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmp) }
+
+        let store = WorkspaceStore.shared
+        let initialCount = store.certificates.count
+
+        let futureDate = Date().addingTimeInterval(60 * 60 * 24 * 180)
+        let provDict: [String: Any] = [
+            "Name": "T-Sign Async Wildcard Profile",
+            "TeamName": "T-Sign Lab",
+            "TeamIdentifier": ["TSIGN99999"],
+            "AppIDName": "Wildcard",
+            "CreationDate": Date(),
+            "ExpirationDate": futureDate,
+            "ProvisionsAllDevices": false,
+            "Entitlements": [
+                "application-identifier": "TSIGN99999.*",
+                "com.apple.developer.team-identifier": "TSIGN99999"
+            ]
+        ]
+        let provPlist = try PropertyListSerialization.data(fromPropertyList: provDict, format: .xml, options: 0)
+        var provData = Data([0x30, 0x82, 0x01, 0x00])
+        provData.append(provPlist)
+
+        // 1. Valid async cert pack with PBES2 .p12 + labeled pass.txt + __MACOSX noise + unrelated payload
+        let validP12 = try XCTUnwrap(
+            MobileProvisionParser._createPBES2PKCS12ForTesting(commonName: "T-Sign Async Cert", password: "async-pw-23")
+        )
+        let validSrc = tmp.appendingPathComponent("ValidPack", isDirectory: true)
+        try fm.createDirectory(at: validSrc.appendingPathComponent("__MACOSX", isDirectory: true), withIntermediateDirectories: true)
+        try fm.createDirectory(at: validSrc.appendingPathComponent("Nested", isDirectory: true), withIntermediateDirectories: true)
+        try Data([0x00]).write(to: validSrc.appendingPathComponent("__MACOSX/._cert.p12"))
+        try validP12.write(to: validSrc.appendingPathComponent("Nested/cert.p12"))
+        try provData.write(to: validSrc.appendingPathComponent("Nested/cert.mobileprovision"))
+        try "Password: async-pw-23\n".write(to: validSrc.appendingPathComponent("Nested/pass.txt"), atomically: true, encoding: .utf8)
+        try Data(repeating: 0xAA, count: 8192).write(to: validSrc.appendingPathComponent("unrelated.bin"))
+
+        let validZip = tmp.appendingPathComponent("valid-pack.zip")
+        try ArchiveAndDebTool.compressDirectory(validSrc, to: validZip, level: .fast, shouldKeepParent: true)
+
+        let imported = try await MobileProvisionParser.importCertificatePackAsync(from: validZip, into: store)
+        defer { store.deleteCertificate(imported) }
+        XCTAssertEqual(imported.name, "T-Sign Async Cert")
+        XCTAssertEqual(imported.password, "async-pw-23")
+        XCTAssertEqual(imported.teamID, "TSIGN99999")
+        XCTAssertTrue(fm.fileExists(atPath: store.p12URL(for: imported).path))
+        XCTAssertTrue(fm.fileExists(atPath: store.provisionURL(for: imported).path))
+        XCTAssertTrue(store.certificates.contains(where: { $0.id == imported.id }))
+
+        // 2. Non-cert ZIP must reject rapidly with missingFilesInZipPack without touching store
+        let nonCertSrc = tmp.appendingPathComponent("NonCert", isDirectory: true)
+        try fm.createDirectory(at: nonCertSrc, withIntermediateDirectories: true)
+        try "hello world".write(to: nonCertSrc.appendingPathComponent("readme.txt"), atomically: true, encoding: .utf8)
+        let nonCertZip = tmp.appendingPathComponent("non-cert.zip")
+        try ArchiveAndDebTool.compressDirectory(nonCertSrc, to: nonCertZip, level: .fast, shouldKeepParent: true)
+
+        do {
+            _ = try await MobileProvisionParser.importCertificatePackAsync(from: nonCertZip, into: store)
+            XCTFail("Expected missingFilesInZipPack for non-cert ZIP")
+        } catch let err as CertImportError {
+            guard case .missingFilesInZipPack = err else {
+                XCTFail("Expected missingFilesInZipPack, got \(err)")
+                return
+            }
+        }
+        XCTAssertEqual(store.certificates.count, initialCount + 1)
+
+        // 3. Cert pack with unknown password must extract staging files and throw passwordRequiredForPack
+        let lockedP12 = try XCTUnwrap(
+            MobileProvisionParser._createPBES2PKCS12ForTesting(commonName: "Locked Async Cert", password: "unique-secret-987")
+        )
+        let lockedSrc = tmp.appendingPathComponent("LockedPack", isDirectory: true)
+        try fm.createDirectory(at: lockedSrc, withIntermediateDirectories: true)
+        try lockedP12.write(to: lockedSrc.appendingPathComponent("locked.p12"))
+        try provData.write(to: lockedSrc.appendingPathComponent("locked.mobileprovision"))
+        let lockedZip = tmp.appendingPathComponent("locked-pack.zip")
+        try ArchiveAndDebTool.compressDirectory(lockedSrc, to: lockedZip, level: .fast, shouldKeepParent: true)
+
+        do {
+            _ = try await MobileProvisionParser.importCertificatePackAsync(from: lockedZip, into: store)
+            XCTFail("Expected passwordRequiredForPack for locked cert pack")
+        } catch CertImportError.passwordRequiredForPack(let savedP12, let savedProv) {
+            defer {
+                try? fm.removeItem(at: savedP12)
+                try? fm.removeItem(at: savedProv)
+            }
+            XCTAssertTrue(fm.fileExists(atPath: savedP12.path))
+            XCTAssertTrue(fm.fileExists(atPath: savedProv.path))
+        }
+    }
+
+    @MainActor
+    func testModifyOnlyModeRepacksUnsignedIPAWithoutCodeSigning() async throws {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("tsign-modify-only-\(UUID().uuidString)", isDirectory: true)
+        let appDir = tmp.appendingPathComponent("Payload/SampleApp.app", isDirectory: true)
+        try fm.createDirectory(at: appDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmp) }
+
+        let info: [String: Any] = [
+            "CFBundleDisplayName": "Original App",
+            "CFBundleName": "SampleApp",
+            "CFBundleIdentifier": "com.example.sample",
+            "CFBundleShortVersionString": "1.0.0",
+            "CFBundleVersion": "1",
+            "CFBundleExecutable": "SampleApp"
+        ]
+        let plistData = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+        try plistData.write(to: appDir.appendingPathComponent("Info.plist"))
+        // Minimal non-Mach-O placeholder executable (Modify-Only skips Zsign code signing)
+        try Data([0xCF, 0xFA, 0xED, 0xFE, 0x0C, 0x00, 0x00, 0x01]).write(to: appDir.appendingPathComponent("SampleApp"))
+
+        let srcIPA = tmp.appendingPathComponent("SampleApp.ipa")
+        try ArchiveAndDebTool.compressDirectory(tmp.appendingPathComponent("Payload"), to: srcIPA, level: .fast, shouldKeepParent: true)
+
+        let store = WorkspaceStore.shared
+        let imported = try await ArchiveAndDebTool.importIPAAsync(from: srcIPA, into: store, isSigned: false)
+        defer { store.deleteIPA(imported) }
+
+        var opts = SigningOptions()
+        opts.signingMode = .onlyModify
+        opts.adHocSign = false
+        opts.displayName = "Patched Name"
+        opts.bundleIdentifier = "com.example.sample.mod"
+        opts.fixupARM64eSlices = false
+        XCTAssertEqual(opts.effectiveExecutionMode, .onlyModify)
+
+        let modified = try await TSignEngine.shared.signIPA(item: imported, certificate: nil, options: opts, store: store)
+        defer { store.deleteIPA(modified) }
+
+        XCTAssertFalse(modified.isSigned, "Modify-Only output must remain unsigned so UI never triggers OTA install")
+        XCTAssertEqual(modified.displayName, "Patched Name")
+        XCTAssertEqual(modified.bundleIdentifier, "com.example.sample.mod")
+        XCTAssertEqual(modified.signedWithCertName, "Modified")
+        XCTAssertTrue(fm.fileExists(atPath: store.ipaURL(for: modified).path))
+        XCTAssertTrue(store.ipaURL(for: modified).path.hasPrefix(store.ipasDir.path))
+    }
+
+    @MainActor
+    func testImportCertificatePackAsyncHardeningOversizedP12BackslashTraversalAndNoTempLeak() async throws {
+        let fm = FileManager.default
+        let tmpRoot = fm.temporaryDirectory.appendingPathComponent("tsign-cert-adv-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmpRoot) }
+        let isolatedStore = WorkspaceStore(baseDirectory: tmpRoot.appendingPathComponent("ws", isDirectory: true))
+
+        // 1. Oversized bogus .p12 (> 8 MB) inside a .zip must be rejected by central-directory pre-scan without OOM
+        let bigSrc = tmpRoot.appendingPathComponent("BigBogus", isDirectory: true)
+        try fm.createDirectory(at: bigSrc, withIntermediateDirectories: true)
+        try Data(repeating: 0x00, count: 9 * 1024 * 1024).write(to: bigSrc.appendingPathComponent("huge.p12"))
+        try Data("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict/></plist>".utf8)
+            .write(to: bigSrc.appendingPathComponent("a.mobileprovision"))
+        let bigZip = tmpRoot.appendingPathComponent("big-bogus.zip")
+        try ArchiveAndDebTool.compressDirectory(bigSrc, to: bigZip, level: .fast, shouldKeepParent: false)
+
+        do {
+            _ = try await MobileProvisionParser.importCertificatePackAsync(from: bigZip, into: isolatedStore)
+            XCTFail("Expected missingFilesInZipPack when .p12 exceeds safe size cap")
+        } catch let err as CertImportError {
+            guard case .missingFilesInZipPack = err else {
+                XCTFail("Expected missingFilesInZipPack, got \(err)")
+                return
+            }
+        }
+
+        // 2. WiFiUploaderServer receiving a password-locked cert pack must NOT leak pack-* temp files
+        let provDict: [String: Any] = [
+            "Name": "Locked Profile",
+            "TeamName": "Lab",
+            "TeamIdentifier": ["LAB1234567"],
+            "AppIDName": "Wildcard",
+            "ExpirationDate": Date().addingTimeInterval(86400 * 90),
+            "Entitlements": ["application-identifier": "LAB1234567.*"]
+        ]
+        let provData = try PropertyListSerialization.data(fromPropertyList: provDict, format: .xml, options: 0)
+        let lockedP12 = try XCTUnwrap(
+            MobileProvisionParser._createPBES2PKCS12ForTesting(commonName: "WiFi Locked Cert", password: "unlisted-pw-777")
+        )
+        let lockedSrc = tmpRoot.appendingPathComponent("WiFiLocked", isDirectory: true)
+        try fm.createDirectory(at: lockedSrc, withIntermediateDirectories: true)
+        try lockedP12.write(to: lockedSrc.appendingPathComponent("cert.p12"))
+        try provData.write(to: lockedSrc.appendingPathComponent("cert.mobileprovision"))
+        let lockedZip = tmpRoot.appendingPathComponent("locked-wifi.zip")
+        try ArchiveAndDebTool.compressDirectory(lockedSrc, to: lockedZip, level: .fast, shouldKeepParent: false)
+        let lockedBytes = try Data(contentsOf: lockedZip)
+
+        let wifi = WiFiUploaderServer()
+        wifi.start(port: 0, store: isolatedStore)
+        defer { wifi.stop() }
+        for _ in 0..<30 {
+            if wifi.activePort > 0 { break }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertGreaterThan(wifi.activePort, 0)
+
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+        var req = URLRequest(url: URL(string: "http://127.0.0.1:\(wifi.activePort)/upload")!)
+        req.httpMethod = "POST"
+        req.setValue("locked-wifi.zip", forHTTPHeaderField: "X-File-Name")
+        req.setValue("\(lockedBytes.count)", forHTTPHeaderField: "Content-Length")
+        req.httpBody = lockedBytes
+        let (_, resp) = try await session.data(for: req)
+        XCTAssertEqual((resp as? HTTPURLResponse)?.statusCode, 200)
+
+        let remainingTemps = (try? fm.contentsOfDirectory(at: isolatedStore.tempDir, includingPropertiesForKeys: nil)) ?? []
+        let leakedPacks = remainingTemps.filter { $0.lastPathComponent.hasPrefix("pack-") }
+        XCTAssertTrue(leakedPacks.isEmpty, "WiFiUploaderServer leaked staged pack-* temp files: \(leakedPacks)")
+        XCTAssertTrue(fm.fileExists(atPath: isolatedStore.downloadsDir.appendingPathComponent("locked-wifi.zip").path))
+
+        // 3. Off-main copy helper returns valid sandboxed copy
+        let copied = await TSignDocumentPicker.copyToTempSandboxAsync(lockedZip, tempDir: isolatedStore.tempDir)
+        defer { try? fm.removeItem(at: copied) }
+        XCTAssertTrue(fm.fileExists(atPath: copied.path))
+        XCTAssertTrue(copied.path.hasPrefix(isolatedStore.tempDir.path))
     }
 }

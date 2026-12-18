@@ -7,53 +7,71 @@ import Foundation
 public final class BackgroundKeepAlive {
     public static let shared = BackgroundKeepAlive()
 
-    private var player: AVAudioPlayer?
     private var activeTokens: Set<String> = []
+    private var desiredActive: Bool = false
+    private let audioQueue = DispatchQueue(label: "com.tsign.keepalive.audio", qos: .utility)
+    private nonisolated(unsafe) var player: AVAudioPlayer?
 
     public var isActive: Bool {
-        player?.isPlaying == true
+        desiredActive
     }
 
     public func retain(reason: String, enabled: Bool) {
         guard enabled else { return }
         activeTokens.insert(reason)
-        startIfNeeded()
+        if !desiredActive {
+            desiredActive = true
+            startAsync()
+        }
     }
 
     public func release(reason: String) {
         activeTokens.remove(reason)
-        if activeTokens.isEmpty {
-            stop()
+        if activeTokens.isEmpty && desiredActive {
+            desiredActive = false
+            stopAsync()
         }
     }
 
-    private func startIfNeeded() {
-        guard player?.isPlaying != true else { return }
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-            try session.setActive(true)
+    private func startAsync() {
+        audioQueue.async { [weak self] in
+            guard let self else { return }
+            if self.player?.isPlaying == true { return }
+            do {
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                try session.setActive(true)
 
-            let wavData = Self.makeSilentWavData(durationSeconds: 2.0)
-            let p = try AVAudioPlayer(data: wavData)
-            p.numberOfLoops = -1
-            p.volume = 0.0
-            p.prepareToPlay()
-            p.play()
-            player = p
-        } catch {
-            // Silent fallback if audio hardware unavailable (e.g. headless test runner)
+                let wavData = Self.makeSilentWavData(durationSeconds: 2.0)
+                let p = try AVAudioPlayer(data: wavData)
+                p.numberOfLoops = -1
+                p.volume = 0.0
+                p.prepareToPlay()
+                p.play()
+                self.player = p
+            } catch {
+                // Silent fallback if audio hardware unavailable (e.g. headless test runner)
+            }
         }
     }
 
     public func stop() {
-        player?.stop()
-        player = nil
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        activeTokens.removeAll()
+        desiredActive = false
+        stopAsync()
+    }
+
+    private func stopAsync() {
+        audioQueue.async { [weak self] in
+            guard let self else { return }
+            self.player?.stop()
+            self.player = nil
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 
     /// Generates an exact 16-bit PCM mono 8kHz silent WAV buffer in memory.
-    private static func makeSilentWavData(durationSeconds: Double) -> Data {
+    nonisolated private static func makeSilentWavData(durationSeconds: Double) -> Data {
         let sampleRate: UInt32 = 8000
         let numChannels: UInt16 = 1
         let bitsPerSample: UInt16 = 16

@@ -7,6 +7,7 @@ struct MainTabView: View {
     @EnvironmentObject var sourceEngine: SourceEngine
     @EnvironmentObject var downloader: TurboDownloadManager
     @EnvironmentObject var signer: TSignEngine
+    @EnvironmentObject var otaServer: LocalOTAServer
     @EnvironmentObject var updater: AppUpdateManager
     @Environment(\.tAppIOSPalette) var palette
 
@@ -14,13 +15,37 @@ struct MainTabView: View {
     @Binding var pendingOTAItem: LocalIPAItem?
     @Binding var quickInstallPayload: QuickInstallPayload?
 
+    private var isRunningUnitTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
     var body: some View {
+        ZStack(alignment: .bottom) {
+            tabViewContent
+                .modifier(TSignScrollMinimizeTabBarModifier())
+
+            if otaServer.state.isStreaming && pendingOTAItem == nil && quickInstallPayload == nil {
+                liveBackgroundOTABar
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 62)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .task {
+            guard !isRunningUnitTests else { return }
+            if sourceEngine.apps.isEmpty {
+                await sourceEngine.refreshAll(store: store)
+            }
+        }
+    }
+
+    private var tabViewContent: some View {
         TabView(selection: $selectedTab) {
             LibraryView(selectedTab: $selectedTab, pendingOTAItem: $pendingOTAItem, quickInstallPayload: $quickInstallPayload)
                 .tabItem {
                     Label(L10n.t("Thư viện", "Library", lang: store.language), systemImage: "shippingbox.fill")
                 }
-                .badge(sourceEngine.availableAppUpdates(for: store.localIPAs).count)
+                .badge(sourceEngine.cachedAppUpdates.count)
                 .tag(0)
 
             SourcesView(selectedTab: $selectedTab, pendingOTAItem: $pendingOTAItem)
@@ -48,14 +73,56 @@ struct MainTabView: View {
                 .badge(updater.availableUpdate != nil ? "1" : nil)
                 .tag(4)
         }
-        .task {
-            if sourceEngine.apps.isEmpty {
-                await sourceEngine.refreshAll(store: store)
+    }
+
+    @ViewBuilder
+    private var liveBackgroundOTABar: some View {
+        if case .streamingIPA(let progress, _, _) = otaServer.state {
+            HStack(spacing: 10) {
+                ProgressView().tint(palette.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.t("Đang đẩy OTA: \(otaServer.activeAppName)", "Streaming OTA: \(otaServer.activeAppName)", lang: store.language))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(palette.primaryText)
+                        .lineLimit(1)
+                    ProgressView(value: progress)
+                        .tint(palette.accent)
+                }
+                Text("\(Int(progress * 100))%")
+                    .font(.system(size: 12, weight: .bold).monospacedDigit())
+                    .foregroundStyle(palette.accent)
+                Button {
+                    otaServer.stop()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(palette.secondaryText)
+                }
+                .buttonStyle(.plain)
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .tAppBorderlessCard(palette: palette, cornerRadius: 16)
+            .shadow(color: palette.controlShadow, radius: 14, y: 4)
         }
     }
 }
 
+private struct TSignScrollMinimizeTabBarModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            content.tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+/// High-performance cached app icon view backed by `AppIconCache` (memory + disk cache, zero main-thread PNG decode).
 struct AsyncAppIconView: View {
     let urlString: String?
     let localURL: URL?
@@ -64,27 +131,59 @@ struct AsyncAppIconView: View {
     var cornerRadius: CGFloat = 12
     @Environment(\.tAppIOSPalette) var palette
 
+    @State private var loadedImage: UIImage?
+    @State private var loadedKey: String = ""
+
+    private var cacheKey: String {
+        "\(localURL?.path ?? "")|\(urlString ?? "")"
+    }
+
+    private var cachedHit: UIImage? {
+        if let localURL, let hit = AppIconCache.shared.cachedImage(forKey: "file://\(localURL.path)") {
+            return hit
+        }
+        if let urlString, !urlString.isEmpty, let hit = AppIconCache.shared.cachedImage(forKey: urlString) {
+            return hit
+        }
+        return nil
+    }
+
     var body: some View {
+        let activeImage = (loadedKey == cacheKey ? loadedImage : nil) ?? cachedHit
         Group {
-            if let localURL, let uiImg = UIImage(contentsOfFile: localURL.path) {
-                Image(uiImage: uiImg)
+            if let img = activeImage {
+                Image(uiImage: img)
                     .resizable()
                     .scaledToFill()
-            } else if let urlString, let url = URL(string: urlString) {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFill()
-                    default:
-                        fallbackPlaceholder
-                    }
-                }
             } else {
                 fallbackPlaceholder
             }
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .task(id: cacheKey) {
+            let targetKey = cacheKey
+            guard localURL != nil || (urlString != nil && !(urlString?.isEmpty ?? true)) else {
+                loadedImage = nil
+                loadedKey = targetKey
+                return
+            }
+            if let hit = cachedHit {
+                loadedImage = hit
+                loadedKey = targetKey
+                return
+            }
+            var resolved: UIImage? = nil
+            if let localURL {
+                resolved = await AppIconCache.shared.loadLocalImage(at: localURL)
+            }
+            if resolved == nil, let urlString, let url = URL(string: urlString) {
+                resolved = await AppIconCache.shared.loadRemoteImage(from: url)
+            }
+            guard !Task.isCancelled else { return }
+            loadedImage = resolved
+            loadedKey = targetKey
+        }
     }
 
     private var fallbackPlaceholder: some View {

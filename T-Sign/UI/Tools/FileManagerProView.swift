@@ -12,12 +12,29 @@ struct FileManagerProView: View {
     @Environment(\.tAppIOSPalette) var palette
     @Environment(\.dismiss) var dismiss
 
+    struct FileEntry: Identifiable, Hashable, Sendable {
+        var id: URL { url }
+        let url: URL
+        let isDirectory: Bool
+        let byteSize: Int64
+    }
+
+    private struct FileCertPrompt: Identifiable {
+        let id = UUID()
+        let p12URL: URL
+        let provisionURL: URL?
+        let hint: String?
+    }
+
     @State private var currentDir: URL?
-    @State private var entries: [URL] = []
+    @State private var entries: [FileEntry] = []
+    @State private var isLoadingEntries: Bool = false
+    @State private var isWorking: Bool = false
     @State private var searchText: String = ""
     @State private var plistTarget: URL?
     @State private var hexTarget: URL?
     @State private var quickLookTarget: URL?
+    @State private var certPrompt: FileCertPrompt?
     @State private var showCreateFolder: Bool = false
     @State private var newFolderName: String = ""
     @State private var renameTarget: URL?
@@ -31,10 +48,10 @@ struct FileManagerProView: View {
         activeDir.standardizedFileURL == store.rootDir.standardizedFileURL
     }
 
-    private var filteredEntries: [URL] {
+    private var filteredEntries: [FileEntry] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return entries }
-        return entries.filter { $0.lastPathComponent.localizedCaseInsensitiveContains(q) }
+        return entries.filter { $0.url.lastPathComponent.localizedCaseInsensitiveContains(q) }
     }
 
     var body: some View {
@@ -46,12 +63,27 @@ struct FileManagerProView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         breadcrumbStrip
 
+                        if isWorking {
+                            HStack(spacing: 10) {
+                                ProgressView().tint(palette.accent)
+                                Text(L10n.t("Đang xử lý tệp...", "Processing file...", lang: store.language))
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(palette.primaryText)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .tAppBorderlessCard(palette: palette, cornerRadius: 14)
+                        }
+
                         if filteredEntries.isEmpty {
                             VStack(spacing: 8) {
-                                Image(systemName: "folder")
+                                Image(systemName: isLoadingEntries ? "hourglass" : "folder")
                                     .font(.system(size: 30))
                                     .foregroundStyle(palette.secondaryText)
-                                Text(L10n.t("Thư mục trống", "Empty Folder", lang: store.language))
+                                Text(isLoadingEntries
+                                     ? L10n.t("Đang đọc thư mục...", "Loading folder...", lang: store.language)
+                                     : L10n.t("Thư mục trống", "Empty Folder", lang: store.language))
                                     .font(.subheadline)
                                     .foregroundStyle(palette.secondaryText)
                             }
@@ -59,9 +91,9 @@ struct FileManagerProView: View {
                             .padding(.vertical, 44)
                             .tAppBorderlessCard(palette: palette, cornerRadius: 16)
                         } else {
-                            VStack(spacing: 0) {
-                                ForEach(Array(filteredEntries.enumerated()), id: \.element) { idx, url in
-                                    fileRow(url: url, showDivider: idx < filteredEntries.count - 1)
+                            LazyVStack(spacing: 0) {
+                                ForEach(Array(filteredEntries.enumerated()), id: \.element.id) { idx, entry in
+                                    fileRow(entry: entry, showDivider: idx < filteredEntries.count - 1)
                                 }
                             }
                             .tAppBorderlessCard(palette: palette, cornerRadius: 16)
@@ -167,6 +199,13 @@ struct FileManagerProView: View {
             .sheet(item: Binding(get: { quickLookTarget.map { ShareFileWrapper(url: $0) } }, set: { if $0 == nil { quickLookTarget = nil } })) { wrapper in
                 QuickLookSheet(url: wrapper.url)
             }
+            .sheet(item: $certPrompt) { prompt in
+                ImportCertSheet(
+                    preselectedP12URL: prompt.p12URL,
+                    preselectedProvisionURL: prompt.provisionURL,
+                    initialHint: prompt.hint
+                )
+            }
             .sheet(item: Binding(get: { shareURL.map { ShareFileWrapper(url: $0) } }, set: { if $0 == nil { shareURL = nil } })) { wrapper in
                 ActivityShareSheet(items: [wrapper.url])
             }
@@ -209,9 +248,10 @@ struct FileManagerProView: View {
         }
     }
 
-    private func fileRow(url: URL, showDivider: Bool) -> some View {
-        let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-        let size = store.directoryOrFileSize(url)
+    private func fileRow(entry: FileEntry, showDivider: Bool) -> some View {
+        let url = entry.url
+        let isDir = entry.isDirectory
+        let size = entry.byteSize
         let ext = url.pathExtension.lowercased()
 
         return VStack(spacing: 0) {
@@ -279,11 +319,21 @@ struct FileManagerProView: View {
                     }
                     if ["zip", "ksign", "esigncert"].contains(ext) {
                         Button {
-                            do {
-                                let cert = try MobileProvisionParser.importCertificatePack(from: url, into: store)
-                                alertMessage = L10n.t("Đã nhập gói chứng chỉ \(cert.name).", "Imported certificate pack \(cert.name).", lang: store.language)
-                            } catch {
-                                alertMessage = error.localizedDescription
+                            isWorking = true
+                            Task {
+                                defer { isWorking = false }
+                                do {
+                                    let cert = try await MobileProvisionParser.importCertificatePackAsync(from: url, into: store)
+                                    alertMessage = L10n.t("Đã nhập gói chứng chỉ \(cert.name).", "Imported certificate pack \(cert.name).", lang: store.language)
+                                } catch CertImportError.passwordRequiredForPack(let p12URL, let provURL) {
+                                    certPrompt = FileCertPrompt(
+                                        p12URL: p12URL,
+                                        provisionURL: provURL,
+                                        hint: L10n.t("Đã giải nén .p12 và .mobileprovision. Nhập mật khẩu P12 bên dưới để hoàn tất.", "Extracted .p12 and .mobileprovision. Enter the P12 password to finish.", lang: store.language)
+                                    )
+                                } catch {
+                                    alertMessage = error.localizedDescription
+                                }
                             }
                         } label: {
                             Label(L10n.t("Nhập làm Chứng chỉ (.p12)", "Import as Certificate Pack", lang: store.language), systemImage: "checkmark.seal")
@@ -291,23 +341,27 @@ struct FileManagerProView: View {
                     }
                     if ext == "ipa" || ext == "tipa" {
                         Button {
-                            do {
-                                let imported = try ArchiveAndDebTool.importIPA(from: url, into: store)
-                                alertMessage = L10n.t("Đã nhập \(imported.displayName) vào Thư viện.", "Imported \(imported.displayName).", lang: store.language)
-                            } catch {
-                                alertMessage = error.localizedDescription
+                            isWorking = true
+                            Task {
+                                defer { isWorking = false }
+                                do {
+                                    let imported = try await ArchiveAndDebTool.importIPAAsync(from: url, into: store)
+                                    alertMessage = L10n.t("Đã nhập \(imported.displayName) vào Thư viện.", "Imported \(imported.displayName).", lang: store.language)
+                                } catch {
+                                    alertMessage = error.localizedDescription
+                                }
                             }
                         } label: {
                             Label(L10n.t("Nhập vào Thư viện IPA", "Import to IPA Library", lang: store.language), systemImage: "shippingbox.fill")
                         }
                     }
-                    if ext == "dylib" || ext == "deb" {
+                    if ext == "dylib" || ext == "deb" || ext == "bundle" {
                         Button {
                             let dest = store.tweaksDir.appendingPathComponent(url.lastPathComponent)
                             try? FileManager.default.removeItem(at: dest)
                             try? FileManager.default.copyItem(at: url, to: dest)
-                            let sz = Int64((try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-                            store.tweaks.insert(TweakItem(name: url.lastPathComponent, fileName: url.lastPathComponent, kind: ext == "deb" ? .deb : .dylib, fileSize: sz), at: 0)
+                            let kind: TweakKind = ext == "deb" ? .deb : (ext == "bundle" ? .bundle : .dylib)
+                            store.tweaks.insert(TweakItem(name: url.lastPathComponent, fileName: url.lastPathComponent, kind: kind, fileSize: size), at: 0)
                             store.saveTweaks()
                             alertMessage = L10n.t("Đã thêm vào Kho Tweak.", "Added to Tweak Vault.", lang: store.language)
                         } label: {
@@ -315,9 +369,14 @@ struct FileManagerProView: View {
                         }
                     }
                     Button {
-                        let sha = ArchiveAndDebTool.sha256Hex(of: url) ?? "—"
-                        let md5 = ArchiveAndDebTool.md5Hex(of: url) ?? "—"
-                        alertMessage = "\(url.lastPathComponent)\n\nSHA-256:\n\(sha)\n\nMD5:\n\(md5)"
+                        isWorking = true
+                        Task {
+                            let result = await Task.detached(priority: .userInitiated) {
+                                (ArchiveAndDebTool.sha256Hex(of: url) ?? "—", ArchiveAndDebTool.md5Hex(of: url) ?? "—")
+                            }.value
+                            isWorking = false
+                            alertMessage = "\(url.lastPathComponent)\n\nSHA-256:\n\(result.0)\n\nMD5:\n\(result.1)"
+                        }
                     } label: {
                         Label(L10n.t("Tính SHA-256 / MD5", "Checksums", lang: store.language), systemImage: "checkmark.shield")
                     }
@@ -364,42 +423,85 @@ struct FileManagerProView: View {
     private func unzipFile(_ url: URL) {
         let baseName = url.deletingPathExtension().lastPathComponent
         let dest = activeDir.appendingPathComponent(baseName + "-extracted", isDirectory: true)
-        do {
-            if url.pathExtension.lowercased() == "deb" {
-                let extracted = try ArchiveAndDebTool.extractTweaksFromDeb(debURL: url, into: dest)
-                alertMessage = L10n.t("Đã giải nén \(extracted.count) tweak từ .deb.", "Extracted \(extracted.count) tweak(s) from .deb.", lang: store.language)
-            } else {
-                try? FileManager.default.removeItem(at: dest)
-                try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
-                try FileManager.default.unzipItem(at: url, to: dest)
-                alertMessage = L10n.t("Đã giải nén vào \(dest.lastPathComponent).", "Extracted to \(dest.lastPathComponent).", lang: store.language)
+        let lang = store.language
+        isWorking = true
+        Task {
+            defer { isWorking = false }
+            do {
+                let msg: String = try await Task.detached(priority: .userInitiated) {
+                    if url.pathExtension.lowercased() == "deb" {
+                        let extracted = try ArchiveAndDebTool.extractTweaksFromDeb(debURL: url, into: dest)
+                        return L10n.t("Đã giải nén \(extracted.count) tweak từ .deb.", "Extracted \(extracted.count) tweak(s) from .deb.", lang: lang)
+                    } else {
+                        try? FileManager.default.removeItem(at: dest)
+                        try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+                        try FileManager.default.unzipItem(at: url, to: dest)
+                        return L10n.t("Đã giải nén vào \(dest.lastPathComponent).", "Extracted to \(dest.lastPathComponent).", lang: lang)
+                    }
+                }.value
+                alertMessage = msg
+                reload()
+            } catch {
+                alertMessage = error.localizedDescription
             }
-            reload()
-        } catch {
-            alertMessage = error.localizedDescription
         }
     }
 
     private func compressFolder(_ url: URL, isIPA: Bool = false) {
         let ext = isIPA ? "ipa" : "zip"
-        let dest = url.deletingLastPathComponent().appendingPathComponent("\(url.lastPathComponent).\(ext)")
-        do {
-            let keepParent = isIPA ? (url.lastPathComponent == "Payload") : true
-            try ArchiveAndDebTool.compressDirectory(url, to: dest, level: store.signingDefaults.defaultCompression, shouldKeepParent: keepParent)
-            reload()
-            alertMessage = L10n.t("Đã nén thành \(dest.lastPathComponent).", "Compressed to \(dest.lastPathComponent).", lang: store.language)
-        } catch {
-            alertMessage = error.localizedDescription
+        let baseName = (isIPA && url.pathExtension.lowercased() == "app") ? url.deletingPathExtension().lastPathComponent : url.lastPathComponent
+        let dest = url.deletingLastPathComponent().appendingPathComponent("\(baseName).\(ext)")
+        let level = store.signingDefaults.defaultCompression
+        let tempRoot = store.tempDir
+        let lang = store.language
+        isWorking = true
+        Task {
+            defer { isWorking = false }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    if isIPA && url.pathExtension.lowercased() == "app" {
+                        let stage = tempRoot.appendingPathComponent("pack-ipa-\(UUID().uuidString)", isDirectory: true)
+                        let payloadDir = stage.appendingPathComponent("Payload", isDirectory: true)
+                        try FileManager.default.createDirectory(at: payloadDir, withIntermediateDirectories: true)
+                        defer { try? FileManager.default.removeItem(at: stage) }
+                        try FileManager.default.copyItem(at: url, to: payloadDir.appendingPathComponent(url.lastPathComponent))
+                        try ArchiveAndDebTool.compressDirectory(payloadDir, to: dest, level: level, shouldKeepParent: true)
+                    } else {
+                        let keepParent = isIPA ? (url.lastPathComponent == "Payload") : true
+                        try ArchiveAndDebTool.compressDirectory(url, to: dest, level: level, shouldKeepParent: keepParent)
+                    }
+                }.value
+                reload()
+                alertMessage = L10n.t("Đã nén thành \(dest.lastPathComponent).", "Compressed to \(dest.lastPathComponent).", lang: lang)
+            } catch {
+                alertMessage = error.localizedDescription
+            }
         }
     }
 
     private func reload() {
-        let items = (try? FileManager.default.contentsOfDirectory(at: activeDir, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey])) ?? []
-        entries = items.sorted { a, b in
-            let aDir = (try? a.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-            let bDir = (try? b.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-            if aDir != bDir { return aDir && !bDir }
-            return a.lastPathComponent.localizedCaseInsensitiveCompare(b.lastPathComponent) == .orderedAscending
+        let targetDir = activeDir
+        isLoadingEntries = true
+        Task {
+            let loaded: [FileEntry] = await Task.detached(priority: .userInitiated) {
+                let items = (try? FileManager.default.contentsOfDirectory(
+                    at: targetDir,
+                    includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey]
+                )) ?? []
+                let mapped: [FileEntry] = items.map { url in
+                    let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                    let sz = WorkspaceStore.computeDirectoryOrFileSize(url)
+                    return FileEntry(url: url, isDirectory: isDir, byteSize: sz)
+                }
+                return mapped.sorted { a, b in
+                    if a.isDirectory != b.isDirectory { return a.isDirectory && !b.isDirectory }
+                    return a.url.lastPathComponent.localizedCaseInsensitiveCompare(b.url.lastPathComponent) == .orderedAscending
+                }
+            }.value
+            if targetDir.standardizedFileURL == activeDir.standardizedFileURL {
+                entries = loaded
+                isLoadingEntries = false
+            }
         }
     }
 }

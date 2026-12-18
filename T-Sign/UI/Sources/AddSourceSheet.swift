@@ -196,17 +196,25 @@ struct SourceManagerSheet: View {
                             }
                             .buttonStyle(.plain)
 
-                            Button {
-                                UIPasteboard.general.string = store.sources.map(\.url).joined(separator: "\n")
+                            Menu {
+                                Button {
+                                    UIPasteboard.general.string = store.sources.map(\.url).joined(separator: "\n")
+                                } label: {
+                                    Label(L10n.t("Copy danh sách URL", "Copy Plain URLs", lang: store.language), systemImage: "doc.on.doc")
+                                }
+                                Button {
+                                    UIPasteboard.general.string = SourceEngine.exportESignSourceString(sources: store.sources)
+                                } label: {
+                                    Label(L10n.t("Copy chuỗi ESign source[...]", "Copy ESign source[...] Base64", lang: store.language), systemImage: "chevron.left.forwardslash.chevron.right")
+                                }
                             } label: {
-                                Label(L10n.t("Copy tất cả URL", "Copy All URLs", lang: store.language), systemImage: "doc.on.doc")
+                                Label(L10n.t("Xuất nguồn", "Export Repos", lang: store.language), systemImage: "doc.on.doc")
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundStyle(palette.primaryText)
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 11)
                                     .tAppBorderlessCard(palette: palette, cornerRadius: 12)
                             }
-                            .buttonStyle(.plain)
                         }
 
                         VStack(spacing: 0) {

@@ -65,7 +65,7 @@ public final class TurboDownloadManager: NSObject, ObservableObject {
         BackgroundKeepAlive.shared.retain(reason: "download-\(id.uuidString)", enabled: WorkspaceStore.shared.keepAliveEnabled)
 
         var req = URLRequest(url: url)
-        req.setValue("T-Sign/1.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("T-Sign/2.3 (iOS)", forHTTPHeaderField: "User-Agent")
         let dlTask = urlSession.downloadTask(with: req)
         activeDownloadTasks[dlTask.taskIdentifier] = dlTask
         taskIDMap[dlTask.taskIdentifier] = id
@@ -174,6 +174,8 @@ extension TurboDownloadManager: URLSessionDownloadDelegate {
         }
 
         let taskKey = downloadTask.taskIdentifier
+        let httpStatus = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 200
+        let suggestedFilename = downloadTask.response?.suggestedFilename
         Task { @MainActor in
             guard let id = taskIDMap[taskKey],
                   let idx = tasks.firstIndex(where: { $0.id == id }) else {
@@ -181,34 +183,108 @@ extension TurboDownloadManager: URLSessionDownloadDelegate {
                 return
             }
 
+            let taskTitle = tasks[idx].title
+            let sourceExt = tasks[idx].sourceURL.pathExtension.lowercased()
+            let titleExt = URL(fileURLWithPath: taskTitle).pathExtension.lowercased()
+            let suggestedExt = suggestedFilename.map { URL(fileURLWithPath: $0).pathExtension.lowercased() } ?? ""
+            let detectedExt = [titleExt, suggestedExt, sourceExt].first(where: { !$0.isEmpty }) ?? "ipa"
+
+            defer {
+                activeDownloadTasks.removeValue(forKey: taskKey)
+                taskIDMap.removeValue(forKey: taskKey)
+                BackgroundKeepAlive.shared.release(reason: "download-\(id.uuidString)")
+            }
+
+            if !(200...299).contains(httpStatus) {
+                try? fm.removeItem(at: tempCopy)
+                tasks[idx].state = .failed
+                tasks[idx].bytesPerSecond = 0
+                tasks[idx].errorMessage = "HTTP \(httpStatus)"
+                WorkspaceStore.shared.appendLog("Download", "Lỗi tải \(taskTitle): HTTP \(httpStatus)", level: .error)
+                return
+            }
+
             let store = WorkspaceStore.shared
-            let safeName = tasks[idx].title
+            let safeBase = taskTitle
                 .replacingOccurrences(of: "/", with: "-")
                 .replacingOccurrences(of: ":", with: "-")
-            let destName = "\(safeName)-\(UUID().uuidString.prefix(6)).ipa"
+            let hasExtSuffix = safeBase.lowercased().hasSuffix(".\(detectedExt)")
+            let destName = hasExtSuffix ? safeBase : "\(safeBase)-\(UUID().uuidString.prefix(6)).\(detectedExt)"
             let destURL = store.downloadsDir.appendingPathComponent(destName)
             try? fm.removeItem(at: destURL)
             try? fm.moveItem(at: tempCopy, to: destURL)
 
             do {
-                let imported = try ArchiveAndDebTool.importIPA(from: destURL, into: store)
-                try? fm.removeItem(at: destURL)
-                tasks[idx].state = .completed
-                tasks[idx].bytesPerSecond = 0
-                tasks[idx].destinationURL = store.ipaURL(for: imported)
-                store.appendLog("Download", "Tải & nhập thành công \(imported.displayName) (\(imported.formattedSize))", level: .success)
+                if detectedExt == "deb" || detectedExt == "dylib" {
+                    let tweakDest = store.tweaksDir.appendingPathComponent(destName)
+                    try? fm.removeItem(at: tweakDest)
+                    try fm.moveItem(at: destURL, to: tweakDest)
+                    let size = store.directoryOrFileSize(tweakDest)
+                    let kind: TweakKind = (detectedExt == "deb") ? .deb : .dylib
+                    store.upsertTweak(name: destName, fileName: destName, kind: kind, fileSize: size)
+                    if let liveIdx = tasks.firstIndex(where: { $0.id == id }) {
+                        tasks[liveIdx].state = .completed
+                        tasks[liveIdx].bytesPerSecond = 0
+                        tasks[liveIdx].destinationURL = tweakDest
+                    }
+                    store.appendLog("Download", "Đã tải Tweak \(destName) vào Kho Tweak", level: .success)
+                } else if detectedExt == "zip" || detectedExt == "ksign" || detectedExt == "esigncert" {
+                    do {
+                        let cert = try await MobileProvisionParser.importCertificatePackAsync(from: destURL, into: store)
+                        try? fm.removeItem(at: destURL)
+                        if let liveIdx = tasks.firstIndex(where: { $0.id == id }) {
+                            tasks[liveIdx].state = .completed
+                            tasks[liveIdx].bytesPerSecond = 0
+                        }
+                        store.appendLog("Download", "Đã tải & nhập chứng chỉ \(cert.name)", level: .success)
+                    } catch CertImportError.passwordRequiredForPack(let p12URL, let provURL) {
+                        try? fm.removeItem(at: p12URL)
+                        try? fm.removeItem(at: provURL)
+                        if let liveIdx = tasks.firstIndex(where: { $0.id == id }) {
+                            tasks[liveIdx].state = .completed
+                            tasks[liveIdx].bytesPerSecond = 0
+                            tasks[liveIdx].destinationURL = destURL
+                        }
+                        store.appendLog("Download", "Đã tải gói chứng chỉ \(destName) (cần mật khẩu P12 — mở tab Tệp để nhập)", level: .warning)
+                    } catch {
+                        if let liveIdx = tasks.firstIndex(where: { $0.id == id }) {
+                            tasks[liveIdx].state = .completed
+                            tasks[liveIdx].bytesPerSecond = 0
+                            tasks[liveIdx].destinationURL = destURL
+                        }
+                        store.appendLog("Download", "Đã tải gói \(destName) vào Downloads", level: .success)
+                    }
+                } else if detectedExt == "p12" || detectedExt == "pfx" || detectedExt == "mobileprovision" {
+                    let extractedDest = store.extractedDir.appendingPathComponent(destName)
+                    try? fm.removeItem(at: extractedDest)
+                    try fm.moveItem(at: destURL, to: extractedDest)
+                    if let liveIdx = tasks.firstIndex(where: { $0.id == id }) {
+                        tasks[liveIdx].state = .completed
+                        tasks[liveIdx].bytesPerSecond = 0
+                        tasks[liveIdx].destinationURL = extractedDest
+                    }
+                    store.appendLog("Download", "Đã tải tệp chứng chỉ \(destName) vào Extracted", level: .success)
+                } else {
+                    let imported = try await ArchiveAndDebTool.importIPAAsync(from: destURL, into: store)
+                    try? fm.removeItem(at: destURL)
+                    if let liveIdx = tasks.firstIndex(where: { $0.id == id }) {
+                        tasks[liveIdx].state = .completed
+                        tasks[liveIdx].bytesPerSecond = 0
+                        tasks[liveIdx].destinationURL = store.ipaURL(for: imported)
+                    }
+                    store.appendLog("Download", "Tải & nhập thành công \(imported.displayName) (\(imported.formattedSize))", level: .success)
 
-                let handler = completionHandlers.removeValue(forKey: id)
-                handler?(imported)
+                    let handler = completionHandlers.removeValue(forKey: id)
+                    handler?(imported)
+                }
             } catch {
-                tasks[idx].state = .failed
-                tasks[idx].errorMessage = error.localizedDescription
-                store.appendLog("Download", "Lỗi nhập IPA \(tasks[idx].title): \(error.localizedDescription)", level: .error)
+                try? fm.removeItem(at: destURL)
+                if let liveIdx = tasks.firstIndex(where: { $0.id == id }) {
+                    tasks[liveIdx].state = .failed
+                    tasks[liveIdx].errorMessage = error.localizedDescription
+                }
+                store.appendLog("Download", "Lỗi nhập \(taskTitle): \(error.localizedDescription)", level: .error)
             }
-
-            activeDownloadTasks.removeValue(forKey: taskKey)
-            taskIDMap.removeValue(forKey: taskKey)
-            BackgroundKeepAlive.shared.release(reason: "download-\(id.uuidString)")
         }
     }
 

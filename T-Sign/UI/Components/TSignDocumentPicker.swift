@@ -74,6 +74,7 @@ public struct TSignDocumentPicker: UIViewControllerRepresentable {
         UTType(filenameExtension: "deb"),
         UTType(filenameExtension: "dylib"),
         UTType(filenameExtension: "framework"),
+        UTType(filenameExtension: "bundle"),
         UTType(filenameExtension: "entitlements"),
         UTType(filenameExtension: "plist")
     ])
@@ -89,7 +90,7 @@ public struct TSignDocumentPicker: UIViewControllerRepresentable {
     }
 
     /// Copies a security-scoped picker URL into app temporary storage so subsequent parsing never loses file permissions.
-    public static func copyToTempSandbox(_ url: URL, tempDir: URL) -> URL {
+    nonisolated public static func copyToTempSandbox(_ url: URL, tempDir: URL) -> URL {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -101,6 +102,13 @@ public struct TSignDocumentPicker: UIViewControllerRepresentable {
         } catch {
             return url
         }
+    }
+
+    /// Off-main variant for external Open-In / iCloud / FileProvider URLs that may require cross-volume I/O.
+    nonisolated public static func copyToTempSandboxAsync(_ url: URL, tempDir: URL) async -> URL {
+        await Task.detached(priority: .userInitiated) {
+            copyToTempSandbox(url, tempDir: tempDir)
+        }.value
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -125,8 +133,8 @@ public struct TSignDocumentPicker: UIViewControllerRepresentable {
         }
 
         public func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            parent.onPick(urls)
             parent.dismiss()
+            parent.onPick(urls)
         }
 
         public func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {

@@ -11,11 +11,20 @@
       "bundleIdentifier": "com.tsign.ios",
       "developerName": "T-Sign Team",
       "subtitle": "Pro On-Device IPA Signer, Repo Hub & OTA Installer",
-      "localizedDescription": "T-Sign v2.2.0 combines native Zsign Mach-O signing, iOS Share Extension + Open-In loopback bridge (Sign & Install 1-Tap), multi-source IPA browser, Web IPA Sniffer, File Manager Pro (Plist/Hex/Unzip), PPQ & Custom Info.plist Studio, .zip/.ksign Cert Pack auto-import, and 1-tap Self-OTA updates.",
+      "localizedDescription": "T-Sign v2.3.0 upgrades the entire signing & OTA stack: patched vendored Zsign fixing embedded.mobileprovision stripping & nil-callback crashes, Semi-Local HTTP OTA (default, zero TLS expiry issues) + fixed Local HTTPS loopback host & full HTTP HEAD/Range support, Mach-O arm64e slice fixup + SDK 26 Liquid Glass patching + Entitlements Merging, PlugIns/.lproj Bundle ID sync, .bundle tweak & .appex injection, streaming Wi-Fi Uploader & URLSessionDownloadDelegate Self-OTA with SHA-256 verification and 3 update strategies, progressive multi-source syncing, and AppIconCache.",
       "iconURL": "https://raw.githubusercontent.com/DrStrangeVN/T-Sign-iOS/main/T-Sign/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
       "tintColor": "#06B6D4",
       "category": "utilities",
       "versions": [
+        {
+          "version": "2.3.0",
+          "date": "2026-12-17",
+          "localizedDescription": "Fix critical Zsign embedded.mobileprovision stripping bug & nil-completion crash via vendored Zsign; switch OTA default to Semi-Local HTTP (Feather/KSign-grade) with strict URL encoding, HTTP HEAD/Range 416 handling, In-App Safari trigger, and live trace log; fix wildcard *.backloop.dev hostname bug & TLS cert expiry detection/refresh; add Mach-O arm64e fixup, Force Liquid Glass (SDK 26), Entitlements Merging, Modify-Only mode, PlugIns/.lproj sync, .bundle & .appex tweak injection, Bulk Install queue, streaming Wi-Fi Uploader & Self-OTA SHA-256 verification with 3 install strategies, fast selective ZIP import, AppIconCache, and off-main BackgroundKeepAlive.",
+          "downloadURL": "https://github.com/DrStrangeVN/T-Sign-iOS/releases/download/v2.3.0/T-Sign-2.3.0.ipa",
+          "size": 8782068,
+          "sha256": "19190115618d8539cb7938b73594410954d01d209ce82e419a37c6d24435e98b",
+          "minOSVersion": "17.0"
+        },
         {
           "version": "2.2.0",
           "date": "2026-12-14",
@@ -60,6 +69,14 @@
     }
   ],
   "news": [
+    {
+      "identifier": "tsign-v23-release",
+      "title": "T-Sign v2.3.0 — Vá tận gốc lỗi cài IPA, Semi-Local OTA & Hiệu năng toàn diện",
+      "caption": "Vá lỗi Zsign mất embedded.mobileprovision & crash khi ký, chuyển mặc định sang Semi-Local OTA (hỗ trợ HEAD/Range + Safari nội bộ), vá lỗi hostname *.backloop.dev, bổ sung sửa slice arm64e, Force Liquid Glass (SDK 26), hợp nhất Entitlements, .bundle/.appex tweak, Bulk Install và Self-OTA kiểm tra SHA-256.",
+      "date": "2026-12-17",
+      "url": "https://github.com/DrStrangeVN/T-Sign-iOS/releases/tag/v2.3.0",
+      "appID": "com.tsign.ios"
+    },
     {
       "identifier": "tsign-v22-release",
       "title": "T-Sign v2.2.0 — Share Extension & Cài Luôn 1 Chạm",

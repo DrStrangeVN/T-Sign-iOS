@@ -80,7 +80,9 @@ public final class SourceEngine: ObservableObject {
 
     @Published public var apps: [StoreApp] = []
     @Published public var news: [StoreNewsItem] = []
+    @Published public var cachedAppUpdates: [InstalledAppUpdate] = []
     @Published public var isRefreshing: Bool = false
+    @Published public var refreshProgress: Double = 0
     @Published public var lastRefreshDate: Date?
 
     private let cacheDir: URL
@@ -92,71 +94,104 @@ public final class SourceEngine: ObservableObject {
         try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
 
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 14
-        config.timeoutIntervalForResource = 25
-        config.httpAdditionalHeaders = ["User-Agent": "T-Sign/1.0 (iOS; AltStore/Feather Compatible)"]
+        config.timeoutIntervalForRequest = 12
+        config.timeoutIntervalForResource = 20
+        config.httpAdditionalHeaders = ["User-Agent": "T-Sign/2.3 (iOS; AltStore/Feather Compatible)"]
         self.session = URLSession(configuration: config)
 
         loadDiskCache()
+        recomputeAppUpdates(for: store.localIPAs)
     }
 
-    public func refreshAll(store: WorkspaceStore = .shared) async {
+    /// Recomputes cached updates once whenever catalog or local library changes (eliminates O(N*M) scans inside SwiftUI body).
+    public func recomputeAppUpdates(for localIPAs: [LocalIPAItem]) {
+        cachedAppUpdates = Self.matchAppUpdates(localIPAs: localIPAs, catalog: apps)
+    }
+
+    public func refreshAll(store: WorkspaceStore = .shared, batchSize: Int = 4) async {
         let enabledSources = store.sources.filter(\.isEnabled)
         guard !enabledSources.isEmpty else {
             apps = []
             news = []
+            cachedAppUpdates = []
             return
         }
+        guard !isRefreshing else { return }
         isRefreshing = true
-        defer { isRefreshing = false }
+        refreshProgress = 0
+        defer {
+            isRefreshing = false
+            refreshProgress = 1.0
+        }
 
         let session = self.session
         let cacheDir = self.cacheDir
+        var resultsBySourceID: [UUID: RepoFetchResult] = [:]
+        var completedCount = 0
+        let totalCount = enabledSources.count
 
-        let results: [RepoFetchResult] = await withTaskGroup(of: RepoFetchResult.self) { group in
-            for source in enabledSources {
-                group.addTask {
-                    await Self.fetchOne(source: source, session: session, cacheDir: cacheDir)
-                }
-            }
-            var collected: [RepoFetchResult] = []
-            for await r in group {
-                collected.append(r)
-            }
-            return collected
-        }
+        // Progressive batched fetching (4 concurrent repos per batch) so the UI populates within <500ms
+        // instead of stalling on the slowest timeout across 17+ sources.
+        for startIndex in stride(from: 0, to: totalCount, by: max(1, batchSize)) {
+            let endIndex = min(startIndex + max(1, batchSize), totalCount)
+            let batch = Array(enabledSources[startIndex..<endIndex])
 
-        var mergedApps: [StoreApp] = []
-        var mergedNews: [StoreNewsItem] = []
-
-        for result in results {
-            if let idx = store.sources.firstIndex(where: { $0.id == result.sourceID }) {
-                if let err = result.error {
-                    store.sources[idx].lastError = err
-                } else {
-                    store.sources[idx].lastError = nil
-                    store.sources[idx].lastRefreshedAt = Date()
-                    store.sources[idx].appCount = result.apps.count
-                    if store.sources[idx].name.isEmpty || store.sources[idx].name == store.sources[idx].url {
-                        store.sources[idx].name = result.sourceName
-                    }
-                    if let icon = result.sourceIconURL, !icon.isEmpty {
-                        store.sources[idx].iconURL = icon
-                    }
-                    if let sub = result.sourceSubtitle, !sub.isEmpty, store.sources[idx].subtitle == nil {
-                        store.sources[idx].subtitle = sub
+            let batchResults: [RepoFetchResult] = await withTaskGroup(of: RepoFetchResult.self) { group in
+                for source in batch {
+                    group.addTask {
+                        await Self.fetchOne(source: source, session: session, cacheDir: cacheDir)
                     }
                 }
+                var collected: [RepoFetchResult] = []
+                for await r in group {
+                    collected.append(r)
+                }
+                return collected
             }
-            mergedApps.append(contentsOf: result.apps)
-            mergedNews.append(contentsOf: result.news)
+
+            for result in batchResults {
+                resultsBySourceID[result.sourceID] = result
+                completedCount += 1
+                if let idx = store.sources.firstIndex(where: { $0.id == result.sourceID }) {
+                    if let err = result.error {
+                        store.sources[idx].lastError = err
+                    } else {
+                        store.sources[idx].lastError = nil
+                        store.sources[idx].lastRefreshedAt = Date()
+                        store.sources[idx].appCount = result.apps.count
+                        if store.sources[idx].name.isEmpty || store.sources[idx].name == store.sources[idx].url {
+                            store.sources[idx].name = result.sourceName
+                        }
+                        if let icon = result.sourceIconURL, !icon.isEmpty {
+                            store.sources[idx].iconURL = icon
+                        }
+                        if let sub = result.sourceSubtitle, !sub.isEmpty, store.sources[idx].subtitle == nil {
+                            store.sources[idx].subtitle = sub
+                        }
+                    }
+                }
+            }
+
+            let snapshotApps = resultsBySourceID.values.flatMap(\.apps)
+            let snapshotNews = resultsBySourceID.values.flatMap(\.news)
+            apps = Self.deduplicateAndSort(snapshotApps)
+            news = snapshotNews
+            refreshProgress = Double(completedCount) / Double(totalCount)
         }
 
         store.saveSources()
-        apps = Self.deduplicateAndSort(mergedApps)
-        news = mergedNews
+        recomputeAppUpdates(for: store.localIPAs)
         lastRefreshDate = Date()
         store.appendLog("Sources", "Đã đồng bộ \(enabledSources.count) nguồn — \(apps.count) ứng dụng", level: .success)
+    }
+
+    /// Exports all configured HTTP source URLs in ESign `source[base64]` format.
+    nonisolated public static func exportESignSourceString(sources: [RepoSource]) -> String {
+        let joined = sources
+            .map(\.url)
+            .filter { $0.lowercased().hasPrefix("http") }
+            .joined(separator: "\n")
+        return "source[\(Data(joined.utf8).base64EncodedString())]"
     }
 
     /// Matches locally imported/signed IPAs against live repository apps where a newer version is available.

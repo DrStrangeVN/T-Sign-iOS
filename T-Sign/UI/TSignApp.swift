@@ -30,8 +30,14 @@ struct TSignApp: App {
 private struct RootCertPrompt: Identifiable {
     let id = UUID()
     let p12URL: URL
-    let provisionURL: URL
+    let provisionURL: URL?
     let hint: String?
+}
+
+private struct PendingRemoteURLConfirm: Identifiable {
+    let id = UUID()
+    let url: URL
+    let autoInstall: Bool
 }
 
 private struct TSignRootView: View {
@@ -43,6 +49,7 @@ private struct TSignRootView: View {
 
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var isUnlocked: Bool = false
     @State private var selectedTab: Int = 0
@@ -50,7 +57,13 @@ private struct TSignRootView: View {
     @State private var quickInstallPayload: QuickInstallPayload?
     @State private var studioItem: LocalIPAItem?
     @State private var certPrompt: RootCertPrompt?
+    @State private var pendingRemoteConfirm: PendingRemoteURLConfirm?
+    @State private var isImportingIncomingFile: Bool = false
     @State private var alertMessage: String?
+
+    private var isRunningUnitTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
 
     var body: some View {
         let palette = TAppIOSPalette(
@@ -58,17 +71,34 @@ private struct TSignRootView: View {
             colorScheme: systemColorScheme,
             reduceTransparency: reduceTransparency
         )
-        Group {
-            if store.biometricLockEnabled && !isUnlocked {
-                BiometricLockView(palette: palette, language: store.language) {
-                    authenticate()
+        ZStack(alignment: .top) {
+            Group {
+                if store.biometricLockEnabled && !isUnlocked {
+                    BiometricLockView(palette: palette, language: store.language) {
+                        authenticate()
+                    }
+                } else {
+                    MainTabView(
+                        selectedTab: $selectedTab,
+                        pendingOTAItem: $pendingOTAItem,
+                        quickInstallPayload: $quickInstallPayload
+                    )
                 }
-            } else {
-                MainTabView(
-                    selectedTab: $selectedTab,
-                    pendingOTAItem: $pendingOTAItem,
-                    quickInstallPayload: $quickInstallPayload
-                )
+            }
+
+            if isImportingIncomingFile {
+                HStack(spacing: 10) {
+                    ProgressView().tint(.white)
+                    Text(L10n.t("Đang nhập tệp vào T-Sign...", "Importing file into T-Sign...", lang: store.language))
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Capsule().fill(palette.accent))
+                .shadow(color: palette.controlShadow, radius: 12, y: 4)
+                .padding(.top, 12)
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
         .environment(\.tAppIOSPalette, palette)
@@ -82,7 +112,14 @@ private struct TSignRootView: View {
             }
         }
         .task {
+            guard !isRunningUnitTests else { return }
             await updater.checkForUpdates(manual: false, store: store)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active, !isRunningUnitTests else { return }
+            Task {
+                await updater.checkForUpdatesIfStale(minInterval: 1800, store: store)
+            }
         }
         .onOpenURL { url in
             handleIncomingURL(url)
@@ -127,12 +164,23 @@ private struct TSignRootView: View {
             .environment(\.tAppIOSPalette, palette)
         }
         .sheet(item: $studioItem) { item in
-            SigningStudioSheet(item: item) { signedItem in
+            SigningStudioSheet(item: item) { resultItem in
                 studioItem = nil
                 selectedTab = 0
-                if store.autoInstallAfterSign {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
-                        pendingOTAItem = signedItem
+                if resultItem.isSigned {
+                    if store.autoInstallAfterSign {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
+                            pendingOTAItem = resultItem
+                        }
+                    }
+                } else {
+                    let msg = L10n.t(
+                        "Đã sửa & đóng gói \(resultItem.displayName) vào mục Chưa ký (không ký chữ ký mã). Bạn có thể xuất tệp hoặc ký trước khi cài OTA.",
+                        "Modified & repacked \(resultItem.displayName) into Unsigned (not code-signed). Export the .ipa or sign it before OTA install.",
+                        lang: store.language
+                    )
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
+                        alertMessage = msg
                     }
                 }
             }
@@ -148,6 +196,22 @@ private struct TSignRootView: View {
             )
             .environmentObject(store)
             .environment(\.tAppIOSPalette, palette)
+        }
+        .alert(
+            L10n.t("Xác nhận tải IPA từ liên kết ngoài", "Confirm External IPA Download", lang: store.language),
+            isPresented: Binding(get: { pendingRemoteConfirm != nil }, set: { if !$0 { pendingRemoteConfirm = nil } }),
+            presenting: pendingRemoteConfirm
+        ) { req in
+            Button(L10n.t("Tải & Cài đặt", "Download & Install", lang: store.language)) {
+                selectedTab = 0
+                quickInstallPayload = QuickInstallPayload(source: .remoteIPAURL(req.url, autoInstall: req.autoInstall))
+                pendingRemoteConfirm = nil
+            }
+            Button(L10n.t("Huỷ", "Cancel", lang: store.language), role: .cancel) {
+                pendingRemoteConfirm = nil
+            }
+        } message: { req in
+            Text(req.url.absoluteString)
         }
         .alert("T-Sign", isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
             Button("OK", role: .cancel) {}
@@ -173,64 +237,71 @@ private struct TSignRootView: View {
     private func handleIncomingURL(_ url: URL) {
         if url.isFileURL {
             let ext = url.pathExtension.lowercased()
-            let accessed = url.startAccessingSecurityScopedResource()
-            defer {
-                if accessed { url.stopAccessingSecurityScopedResource() }
+            let supportedExts: Set<String> = ["ipa", "tipa", "dylib", "deb", "bundle", "zip", "ksign", "esigncert", "p12", "pfx", "mobileprovision"]
+            guard supportedExts.contains(ext) else {
                 if url.pathComponents.contains("Inbox") {
                     try? FileManager.default.removeItem(at: url)
                 }
+                return
             }
 
-            if ext == "ipa" || ext == "tipa" {
-                let localCopy = TSignDocumentPicker.copyToTempSandbox(url, tempDir: store.tempDir)
-                defer { try? FileManager.default.removeItem(at: localCopy) }
-                do {
-                    let imported = try ArchiveAndDebTool.importIPA(from: localCopy, into: store)
-                    selectedTab = 0
-                    if store.autoInstallOnShare {
-                        quickInstallPayload = QuickInstallPayload(source: .localIPA(imported, autoStart: true))
-                    } else {
-                        alertMessage = L10n.t("Đã nhập \(imported.displayName) vào Thư viện.", "Imported \(imported.displayName) to Library.", lang: store.language)
+            let tempDir = store.tempDir
+            let isInboxFile = url.pathComponents.contains("Inbox")
+            isImportingIncomingFile = true
+            Task {
+                let localCopy = await TSignDocumentPicker.copyToTempSandboxAsync(url, tempDir: tempDir)
+                if isInboxFile && localCopy != url {
+                    try? FileManager.default.removeItem(at: url)
+                }
+                defer { isImportingIncomingFile = false }
+
+                if ext == "ipa" || ext == "tipa" {
+                    defer { try? FileManager.default.removeItem(at: localCopy) }
+                    do {
+                        let imported = try await ArchiveAndDebTool.importIPAAsync(from: localCopy, into: store)
+                        selectedTab = 0
+                        if store.autoInstallOnShare {
+                            quickInstallPayload = QuickInstallPayload(source: .localIPA(imported, autoStart: true))
+                        } else {
+                            alertMessage = L10n.t("Đã nhập \(imported.displayName) vào Thư viện.", "Imported \(imported.displayName) to Library.", lang: store.language)
+                        }
+                    } catch {
+                        alertMessage = error.localizedDescription
                     }
-                } catch {
-                    alertMessage = error.localizedDescription
+                } else if ext == "dylib" || ext == "deb" || ext == "bundle" {
+                    let name = url.lastPathComponent
+                    let dest = store.tweaksDir.appendingPathComponent(name)
+                    try? FileManager.default.removeItem(at: dest)
+                    try? FileManager.default.moveItem(at: localCopy, to: dest)
+                    let size = store.directoryOrFileSize(dest)
+                    let kind: TweakKind = ext == "deb" ? .deb : (ext == "bundle" ? .bundle : .dylib)
+                    store.upsertTweak(name: name, fileName: name, kind: kind, fileSize: size)
+                    selectedTab = 4
+                    alertMessage = L10n.t("Đã thêm tweak \(name).", "Added tweak \(name).", lang: store.language)
+                } else if ext == "zip" || ext == "ksign" || ext == "esigncert" {
+                    defer { try? FileManager.default.removeItem(at: localCopy) }
+                    do {
+                        let cert = try await MobileProvisionParser.importCertificatePackAsync(from: localCopy, into: store)
+                        selectedTab = 3
+                        alertMessage = L10n.t("Đã nhập gói chứng chỉ \(cert.name).", "Imported cert pack \(cert.name).", lang: store.language)
+                    } catch CertImportError.passwordRequiredForPack(let p12URL, let provisionURL) {
+                        selectedTab = 3
+                        certPrompt = RootCertPrompt(
+                            p12URL: p12URL,
+                            provisionURL: provisionURL,
+                            hint: L10n.t("File .p12 cần mật khẩu — nhập mật khẩu bên dưới.", "This .p12 requires a password — enter it below.", lang: store.language)
+                        )
+                    } catch {
+                        selectedTab = 3
+                        alertMessage = error.localizedDescription
+                    }
+                } else if ext == "p12" || ext == "pfx" || ext == "mobileprovision" {
+                    let dest = store.extractedDir.appendingPathComponent(url.lastPathComponent)
+                    try? FileManager.default.removeItem(at: dest)
+                    try? FileManager.default.moveItem(at: localCopy, to: dest)
+                    selectedTab = 3
+                    alertMessage = L10n.t("Đã lưu \(url.lastPathComponent). Chạm + trong tab Chứng chỉ để ghép cặp.", "Saved \(url.lastPathComponent). Open Certificates to complete import.", lang: store.language)
                 }
-            } else if ext == "dylib" || ext == "deb" {
-                let name = url.lastPathComponent
-                let dest = store.tweaksDir.appendingPathComponent(name)
-                try? FileManager.default.removeItem(at: dest)
-                try? FileManager.default.copyItem(at: url, to: dest)
-                let size = Int64((try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-                store.tweaks.insert(TweakItem(name: name, fileName: name, kind: ext == "deb" ? .deb : .dylib, fileSize: size), at: 0)
-                store.saveTweaks()
-                selectedTab = 4
-                alertMessage = L10n.t("Đã thêm tweak \(name).", "Added tweak \(name).", lang: store.language)
-            } else if ext == "zip" || ext == "ksign" || ext == "esigncert" {
-                let localCopy = TSignDocumentPicker.copyToTempSandbox(url, tempDir: store.tempDir)
-                do {
-                    let cert = try MobileProvisionParser.importCertificatePack(from: localCopy, into: store)
-                    try? FileManager.default.removeItem(at: localCopy)
-                    selectedTab = 3
-                    alertMessage = L10n.t("Đã nhập gói chứng chỉ \(cert.name).", "Imported cert pack \(cert.name).", lang: store.language)
-                } catch CertImportError.passwordRequiredForPack(let p12URL, let provisionURL) {
-                    try? FileManager.default.removeItem(at: localCopy)
-                    selectedTab = 3
-                    certPrompt = RootCertPrompt(
-                        p12URL: p12URL,
-                        provisionURL: provisionURL,
-                        hint: L10n.t("File .p12 cần mật khẩu — nhập mật khẩu bên dưới.", "This .p12 requires a password — enter it below.", lang: store.language)
-                    )
-                } catch {
-                    try? FileManager.default.removeItem(at: localCopy)
-                    selectedTab = 3
-                    alertMessage = error.localizedDescription
-                }
-            } else if ext == "p12" || ext == "pfx" || ext == "mobileprovision" {
-                let dest = store.extractedDir.appendingPathComponent(url.lastPathComponent)
-                try? FileManager.default.removeItem(at: dest)
-                try? FileManager.default.copyItem(at: url, to: dest)
-                selectedTab = 3
-                alertMessage = L10n.t("Đã lưu \(url.lastPathComponent). Chạm + trong tab Chứng chỉ để ghép cặp.", "Saved \(url.lastPathComponent). Open Certificates to complete import.", lang: store.language)
             }
             return
         }
@@ -245,10 +316,7 @@ private struct TSignRootView: View {
         case .openURL(let targetURL, let mode):
             let ext = targetURL.pathExtension.lowercased()
             if ext == "ipa" || ext == "tipa" {
-                selectedTab = 0
-                quickInstallPayload = QuickInstallPayload(
-                    source: .remoteIPAURL(targetURL, autoInstall: mode == .install)
-                )
+                pendingRemoteConfirm = PendingRemoteURLConfirm(url: targetURL, autoInstall: mode == .install)
             } else {
                 selectedTab = 1
                 Task {

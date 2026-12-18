@@ -2,7 +2,7 @@ DEVELOPER_DIR := /Applications/Xcode.app/Contents/Developer
 export DEVELOPER_DIR
 
 NAME := T-Sign
-VERSION := 2.2.0
+VERSION := 2.3.0
 SCHEME := T-Sign
 SIM_ID := 3C61A582-4CEF-4AB4-8336-1CAE5C7BD506
 DERIVED := $(CURDIR)/.build/DerivedData

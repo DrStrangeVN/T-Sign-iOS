@@ -20,6 +20,8 @@ struct CertificatesView: View {
     @State private var showUDIDHelp: Bool = false
     @State private var detailCert: CertificateRecord?
     @State private var isCheckingAll: Bool = false
+    @State private var isImportingCertPack: Bool = false
+    @State private var shareCertZipURL: URL?
     @State private var alertMessage: String?
 
     var body: some View {
@@ -34,6 +36,19 @@ struct CertificatesView: View {
                         }
 
                         quickImportStrip
+
+                        if isImportingCertPack {
+                            HStack(spacing: 10) {
+                                ProgressView().tint(palette.accent)
+                                Text(L10n.t("Đang giải nén & xác thực gói chứng chỉ...", "Extracting & verifying certificate pack...", lang: store.language))
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(palette.primaryText)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .tAppBorderlessCard(palette: palette, cornerRadius: 14)
+                        }
 
                         if store.certificates.isEmpty {
                             emptyCard
@@ -57,6 +72,7 @@ struct CertificatesView: View {
                                                 Task { await signer.checkOCSP(for: cert, store: store) }
                                             },
                                             onDetail: { detailCert = cert },
+                                            onExport: { exportCertPack(cert) },
                                             onDelete: { store.deleteCertificate(cert) }
                                         )
                                     }
@@ -121,6 +137,12 @@ struct CertificatesView: View {
             }
             .sheet(isPresented: $showUDIDHelp) { UDIDHelperSheet() }
             .sheet(item: $detailCert) { cert in CertDetailSheet(cert: cert) }
+            .sheet(item: Binding(
+                get: { shareCertZipURL.map { ShareFileWrapper(url: $0) } },
+                set: { if $0 == nil { shareCertZipURL = nil } }
+            )) { wrapper in
+                ActivityShareSheet(items: [wrapper.url])
+            }
             .alert("T-Sign", isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: {
@@ -181,6 +203,12 @@ struct CertificatesView: View {
                     .font(.system(size: 12).monospacedDigit())
                     .foregroundStyle(palette.secondaryText)
 
+                if cert.matchesProvisionProfile == false {
+                    Label(L10n.t("Lệch P12", "Mismatch", lang: store.language), systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(palette.danger)
+                }
+
                 Spacer()
             }
 
@@ -199,12 +227,23 @@ struct CertificatesView: View {
                 .buttonStyle(.plain)
 
                 Button { detailCert = cert } label: {
-                    Text(L10n.t("Xem UDID & Quyền", "Inspect Details", lang: store.language))
+                    Text(L10n.t("Chi tiết", "Inspect", lang: store.language))
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(palette.accent)
-                        .padding(.horizontal, 14)
+                        .padding(.horizontal, 13)
                         .padding(.vertical, 7)
                         .background(palette.editPillBg)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button { exportCertPack(cert) } label: {
+                    Label(L10n.t("Xuất .zip", "Export", lang: store.language), systemImage: "square.and.arrow.up")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(palette.primaryText)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(palette.cardSecondary)
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -240,6 +279,14 @@ struct CertificatesView: View {
         }
     }
 
+    private func exportCertPack(_ cert: CertificateRecord) {
+        do {
+            shareCertZipURL = try MobileProvisionParser.exportCertificatePackZip(for: cert, store: store)
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
     private func launchZipOrCertPicker() {
         pickerRequest = DocumentPickerSheetRequest(
             allowedTypes: TSignDocumentPicker.certificateFiles,
@@ -256,27 +303,17 @@ struct CertificatesView: View {
         if localURLs.count == 1, let single = localURLs.first {
             let ext = single.pathExtension.lowercased()
             if ["zip", "ksign", "esigncert"].contains(ext) {
-                do {
-                    let imported = try MobileProvisionParser.importCertificatePack(from: single, into: store)
-                    try? FileManager.default.removeItem(at: single)
-                    alertMessage = L10n.t("Đã nhập gói chứng chỉ \(imported.name) (\(imported.profileType)).", "Imported cert pack \(imported.name).", lang: store.language)
-                } catch CertImportError.passwordRequiredForPack(let p12, let prov) {
-                    try? FileManager.default.removeItem(at: single)
-                    importSheetPayload = ImportSheetPayload(
-                        preselectedP12URL: p12,
-                        preselectedProvisionURL: prov,
-                        hintMessage: L10n.t("Đã giải nén .p12 và .mobileprovision từ gói .zip. Nhập mật khẩu P12 bên dưới để hoàn tất.", "Extracted .p12 and .mobileprovision. Enter P12 password to finish.", lang: store.language)
-                    )
-                } catch {
-                    try? FileManager.default.removeItem(at: single)
-                    alertMessage = error.localizedDescription
-                }
+                importCertificateArchiveAsync(single)
                 return
             } else if ext == "p12" || ext == "pfx" {
-                importSheetPayload = ImportSheetPayload(preselectedP12URL: single, preselectedProvisionURL: nil)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
+                    importSheetPayload = ImportSheetPayload(preselectedP12URL: single, preselectedProvisionURL: nil)
+                }
                 return
             } else if ext == "mobileprovision" {
-                importSheetPayload = ImportSheetPayload(preselectedP12URL: nil, preselectedProvisionURL: single)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
+                    importSheetPayload = ImportSheetPayload(preselectedP12URL: nil, preselectedProvisionURL: single)
+                }
                 return
             }
         }
@@ -285,11 +322,46 @@ struct CertificatesView: View {
         let p12 = localURLs.first(where: { ["p12", "pfx"].contains($0.pathExtension.lowercased()) })
         let prov = localURLs.first(where: { $0.pathExtension.lowercased() == "mobileprovision" })
         if p12 != nil || prov != nil {
-            importSheetPayload = ImportSheetPayload(preselectedP12URL: p12, preselectedProvisionURL: prov)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
+                importSheetPayload = ImportSheetPayload(preselectedP12URL: p12, preselectedProvisionURL: prov)
+            }
         } else if let archive = localURLs.first(where: { ["zip", "ksign", "esigncert"].contains($0.pathExtension.lowercased()) }) {
-            handlePickedCertificateFiles([archive])
+            for extra in localURLs where extra != archive {
+                try? FileManager.default.removeItem(at: extra)
+            }
+            importCertificateArchiveAsync(archive)
         } else {
-            alertMessage = L10n.t("Vui lòng chọn file .zip, .p12 hoặc .mobileprovision.", "Please pick a .zip, .p12, or .mobileprovision file.", lang: store.language)
+            for extra in localURLs {
+                try? FileManager.default.removeItem(at: extra)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
+                alertMessage = L10n.t("Vui lòng chọn file .zip, .p12 hoặc .mobileprovision.", "Please pick a .zip, .p12, or .mobileprovision file.", lang: store.language)
+            }
+        }
+    }
+
+    private func importCertificateArchiveAsync(_ archiveURL: URL) {
+        isImportingCertPack = true
+        Task {
+            defer {
+                try? FileManager.default.removeItem(at: archiveURL)
+                isImportingCertPack = false
+            }
+            do {
+                let imported = try await MobileProvisionParser.importCertificatePackAsync(from: archiveURL, into: store)
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                alertMessage = L10n.t("Đã nhập gói chứng chỉ \(imported.name) (\(imported.profileType)).", "Imported cert pack \(imported.name).", lang: store.language)
+            } catch CertImportError.passwordRequiredForPack(let p12, let prov) {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                importSheetPayload = ImportSheetPayload(
+                    preselectedP12URL: p12,
+                    preselectedProvisionURL: prov,
+                    hintMessage: L10n.t("Đã giải nén .p12 và .mobileprovision từ gói .zip. Nhập mật khẩu P12 bên dưới để hoàn tất.", "Extracted .p12 and .mobileprovision. Enter P12 password to finish.", lang: store.language)
+                )
+            } catch {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                alertMessage = error.localizedDescription
+            }
         }
     }
 
@@ -325,6 +397,7 @@ private struct CertificateRow: View {
     let onSelect: () -> Void
     let onCheckOCSP: () -> Void
     let onDetail: () -> Void
+    let onExport: () -> Void
     let onDelete: () -> Void
 
     @Environment(\.tAppIOSPalette) var palette
@@ -383,6 +456,9 @@ private struct CertificateRow: View {
                 Button(action: onDetail) {
                     Label(L10n.t("Xem UDID & Quyền", "Inspect UDIDs & Entitlements", lang: language), systemImage: "info.circle")
                 }
+                Button(action: onExport) {
+                    Label(L10n.t("Xuất gói chứng chỉ (.zip)", "Export Cert Pack (.zip)", lang: language), systemImage: "square.and.arrow.up")
+                }
                 Divider()
                 Button(role: .destructive, action: onDelete) {
                     Label(L10n.t("Xoá chứng chỉ", "Delete Certificate", lang: language), systemImage: "trash")
@@ -412,6 +488,8 @@ struct ImportCertSheet: View {
     @State private var pickerRequest: DocumentPickerSheetRequest?
     @State private var hintMessage: String?
     @State private var errorMessage: String?
+    @State private var isImportingPack: Bool = false
+    @State private var didCompleteImport: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -528,6 +606,19 @@ struct ImportCertSheet: View {
                             .padding(.vertical, 12)
                         }
 
+                        if isImportingPack {
+                            HStack(spacing: 10) {
+                                ProgressView().tint(palette.accent)
+                                Text(L10n.t("Đang giải nén & xác thực gói .zip...", "Extracting & verifying .zip pack...", lang: store.language))
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(palette.primaryText)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .tAppBorderlessCard(palette: palette, cornerRadius: 13)
+                        }
+
                         if let errorMessage {
                             Text(errorMessage)
                                 .font(.system(size: 13))
@@ -546,8 +637,8 @@ struct ImportCertSheet: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                        .disabled(p12URL == nil || provURL == nil)
-                        .opacity((p12URL == nil || provURL == nil) ? 0.5 : 1.0)
+                        .disabled(p12URL == nil || provURL == nil || isImportingPack)
+                        .opacity((p12URL == nil || provURL == nil || isImportingPack) ? 0.5 : 1.0)
                     }
                     .padding(16)
                 }
@@ -564,6 +655,12 @@ struct ImportCertSheet: View {
                 if provURL == nil { provURL = preselectedProvisionURL }
                 if hintMessage == nil { hintMessage = initialHint }
             }
+            .onDisappear {
+                if !didCompleteImport {
+                    cleanupTempFileIfOwned(p12URL)
+                    cleanupTempFileIfOwned(provURL)
+                }
+            }
             .sheet(item: $pickerRequest) { req in
                 TSignDocumentPicker(
                     allowedTypes: req.allowedTypes,
@@ -579,18 +676,30 @@ struct ImportCertSheet: View {
         let copied = urls.map { TSignDocumentPicker.copyToTempSandbox($0, tempDir: store.tempDir) }
         if copied.count == 1, let single = copied.first,
            ["zip", "ksign", "esigncert"].contains(single.pathExtension.lowercased()) {
-            do {
-                _ = try MobileProvisionParser.importCertificatePack(from: single, fallbackPassword: password.isEmpty ? nil : password, into: store)
-                try? FileManager.default.removeItem(at: single)
-                dismiss()
-            } catch CertImportError.passwordRequiredForPack(let extractedP12, let extractedProv) {
-                try? FileManager.default.removeItem(at: single)
-                p12URL = extractedP12
-                provURL = extractedProv
-                hintMessage = L10n.t("Gói .zip đã giải nén xong. Vui lòng nhập mật khẩu file .p12.", "Extracted .zip pack. Enter P12 password to continue.", lang: store.language)
-            } catch {
-                try? FileManager.default.removeItem(at: single)
-                errorMessage = error.localizedDescription
+            let fallbackPassword = password.isEmpty ? nil : password
+            isImportingPack = true
+            Task {
+                defer {
+                    try? FileManager.default.removeItem(at: single)
+                    isImportingPack = false
+                }
+                do {
+                    _ = try await MobileProvisionParser.importCertificatePackAsync(
+                        from: single,
+                        fallbackPassword: fallbackPassword,
+                        into: store
+                    )
+                    didCompleteImport = true
+                    dismiss()
+                } catch CertImportError.passwordRequiredForPack(let extractedP12, let extractedProv) {
+                    cleanupTempFileIfOwned(p12URL)
+                    cleanupTempFileIfOwned(provURL)
+                    p12URL = extractedP12
+                    provURL = extractedProv
+                    hintMessage = L10n.t("Gói .zip đã giải nén xong. Vui lòng nhập mật khẩu file .p12.", "Extracted .zip pack. Enter P12 password to continue.", lang: store.language)
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
             }
             return
         }
@@ -598,10 +707,23 @@ struct ImportCertSheet: View {
         for file in copied {
             let ext = file.pathExtension.lowercased()
             if ext == "p12" || ext == "pfx" {
+                cleanupTempFileIfOwned(p12URL)
                 p12URL = file
             } else if ext == "mobileprovision" {
+                cleanupTempFileIfOwned(provURL)
                 provURL = file
+            } else {
+                cleanupTempFileIfOwned(file)
             }
+        }
+    }
+
+    private func cleanupTempFileIfOwned(_ url: URL?) {
+        guard let url else { return }
+        let tempPath = store.tempDir.standardizedFileURL.path
+        let targetPath = url.standardizedFileURL.path
+        if targetPath.hasPrefix(tempPath) {
+            try? FileManager.default.removeItem(at: url)
         }
     }
 
@@ -609,8 +731,9 @@ struct ImportCertSheet: View {
         guard let p12URL, let provURL else { return }
         do {
             _ = try MobileProvisionParser.importCertificate(p12URL: p12URL, provisionURL: provURL, password: password, into: store)
-            try? FileManager.default.removeItem(at: p12URL)
-            try? FileManager.default.removeItem(at: provURL)
+            cleanupTempFileIfOwned(p12URL)
+            cleanupTempFileIfOwned(provURL)
+            didCompleteImport = true
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

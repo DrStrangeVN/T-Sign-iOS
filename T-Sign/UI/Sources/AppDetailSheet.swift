@@ -39,6 +39,31 @@ struct AppDetailSheet: View {
                                     .font(.system(size: 12, design: .monospaced))
                                     .foregroundStyle(palette.accent)
                                     .lineLimit(1)
+                                HStack(spacing: 6) {
+                                    if let ver = activeVersion?.version {
+                                        Text("v\(ver)")
+                                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                            .foregroundStyle(palette.accent)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2.5)
+                                            .background(palette.editPillBg)
+                                            .clipShape(Capsule())
+                                    }
+                                    if let minOS = activeVersion?.minOSVersion, !minOS.isEmpty {
+                                        Text("iOS \(minOS)+")
+                                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                            .foregroundStyle(palette.secondaryText)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2.5)
+                                            .background(palette.cardSecondary)
+                                            .clipShape(Capsule())
+                                    }
+                                    if let sz = activeVersion?.size, sz > 0 {
+                                        Text(ByteCountFormatter.string(fromByteCount: sz, countStyle: .file))
+                                            .font(.system(size: 11).monospacedDigit())
+                                            .foregroundStyle(palette.secondaryText)
+                                    }
+                                }
                             }
                             Spacer()
                         }

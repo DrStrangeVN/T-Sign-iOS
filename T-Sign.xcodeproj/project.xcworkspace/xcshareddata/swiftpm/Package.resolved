@@ -1,5 +1,4 @@
 {
-  "originHash" : "062a4729f8a0db12733cfdf4cd3fd8c5a6200ae9962bc5da5bd370f4821f0d86",
   "pins" : [
     {
       "identity" : "openssl",
@@ -18,16 +17,7 @@
         "revision" : "e7048f0569f0ba37df26f8357f560b9d25e9a284",
         "version" : "0.9.21"
       }
-    },
-    {
-      "identity" : "zsign",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/claration/zsign",
-      "state" : {
-        "branch" : "package",
-        "revision" : "c4ba9da4283031c07efa03bce42c4b8602d22e73"
-      }
     }
   ],
-  "version" : 3
+  "version" : 2
 }

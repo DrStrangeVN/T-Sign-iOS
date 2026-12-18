@@ -1,6 +1,5 @@
 // language: Swift, file: QuickInstallSheet.swift, target: iOS 17+ / Swift 5.9
 
-import CoreImage.CIFilterBuiltins
 import SwiftUI
 
 public enum QuickInstallSource: Equatable {
@@ -38,14 +37,19 @@ struct QuickInstallSheet: View {
     let payload: QuickInstallPayload
     var onOpenStudio: ((LocalIPAItem) -> Void)?
     var onNonIPACompleted: ((Int, String) -> Void)?
-    var onNeedCertPassword: ((URL, URL, String?) -> Void)?
+    var onNeedCertPassword: ((URL, URL?, String?) -> Void)?
 
     @State private var phase: QuickInstallPhase = .preparing("Đang chuẩn bị...")
     @State private var selectedCertID: UUID?
     @State private var useAdHoc: Bool = false
+    @State private var selectedServerMode: OTAServerMode = .semiLocal
+    @State private var hasHydratedMode: Bool = false
     @State private var hasStartedPipeline: Bool = false
     @State private var hasAutoTriggeredITMS: Bool = false
     @State private var signedOutputItem: LocalIPAItem?
+    @State private var safariInstallURL: URL?
+    @State private var shareIPAURL: URL?
+    @State private var showTraceLog: Bool = false
 
     private var activeItem: LocalIPAItem? {
         switch phase {
@@ -73,15 +77,23 @@ struct QuickInstallSheet: View {
                     VStack(spacing: 16) {
                         headerCard
 
-                        if let item = activeItem {
+                        if let item = activeItem, !isInstallingPhase {
                             certificateSelectorCard(for: item)
+                        }
+
+                        if isInstallingPhase {
+                            otaServerModeCard
                         }
 
                         actionAndStatusSection
 
+                        if case .installing = phase, !otaServer.requestEvents.isEmpty {
+                            traceLogCard
+                        }
+
                         if case .installing = phase,
                            let lanURL = otaServer.lanInstallURL,
-                           let qr = makeQRCode(from: lanURL.absoluteString) {
+                           let qr = QRCodeGenerator.shared.image(for: lanURL.absoluteString) {
                             lanQRCard(url: lanURL, qr: qr)
                         }
                     }
@@ -93,7 +105,7 @@ struct QuickInstallSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(L10n.t("Đóng", "Close", lang: store.language)) {
-                        otaServer.stop()
+                        otaServer.stopIfNotStreaming()
                         dismiss()
                     }
                 }
@@ -103,6 +115,8 @@ struct QuickInstallSheet: View {
                 hasStartedPipeline = true
                 selectedCertID = store.selectedCertificateID ?? store.certificates.first?.id
                 useAdHoc = (selectedCertID == nil)
+                selectedServerMode = store.signingDefaults.otaServerMode
+                hasHydratedMode = true
                 await startPipeline()
             }
             .onChange(of: otaServer.itmsURL) { _, newURL in
@@ -115,10 +129,32 @@ struct QuickInstallSheet: View {
                     openURL(newURL)
                 }
             }
+            .onChange(of: otaServer.state) { _, newState in
+                if case .streamingIPA = newState {
+                    safariInstallURL = nil
+                }
+            }
             .onDisappear {
-                otaServer.stop()
+                otaServer.stopIfNotStreaming()
+            }
+            .sheet(item: Binding(
+                get: { safariInstallURL.map { ShareFileWrapper(url: $0) } },
+                set: { if $0 == nil { safariInstallURL = nil } }
+            )) { wrapper in
+                SafariSheetView(url: wrapper.url).ignoresSafeArea()
+            }
+            .sheet(item: Binding(
+                get: { shareIPAURL.map { ShareFileWrapper(url: $0) } },
+                set: { if $0 == nil { shareIPAURL = nil } }
+            )) { wrapper in
+                ActivityShareSheet(items: [wrapper.url])
             }
         }
+    }
+
+    private var isInstallingPhase: Bool {
+        if case .installing = phase { return true }
+        return false
     }
 
     private var headerCard: some View {
@@ -195,11 +231,11 @@ struct QuickInstallSheet: View {
                 switch otaServer.state {
                 case .idle, .starting:
                     ProgressView().tint(palette.accent)
-                    Text(L10n.t("Đang bật máy chủ TLS OTA...", "Starting local HTTPS OTA server...", lang: store.language))
+                    Text(L10n.t("Đang bật máy chủ OTA...", "Starting local OTA server...", lang: store.language))
                         .font(.system(size: 13))
                         .foregroundStyle(palette.secondaryText)
                 case .servingManifest:
-                    Text(L10n.t("Đã bật hộp thoại cài đặt iOS. Nếu chưa thấy bật lên, chạm nút bên dưới.", "Triggered iOS install dialog. Tap below if it didn't appear.", lang: store.language))
+                    Text(L10n.t("Đã bật hộp thoại cài đặt iOS. Nếu chưa hiện lên, chạm 'Mở qua Safari nội bộ' bên dưới.", "Triggered iOS install dialog. Tap 'Install via In-App Safari' if it didn't appear.", lang: store.language))
                         .font(.system(size: 13))
                         .foregroundStyle(palette.accent)
                         .multilineTextAlignment(.center)
@@ -218,6 +254,14 @@ struct QuickInstallSheet: View {
                         .font(.system(size: 13))
                         .foregroundStyle(palette.danger)
                 }
+
+                if let warning = otaServer.tlsWarningMessage {
+                    Text(warning)
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.warning)
+                        .multilineTextAlignment(.center)
+                        .padding(.top, 2)
+                }
             }
         case .failed(let msg):
             Text(msg)
@@ -225,6 +269,32 @@ struct QuickInstallSheet: View {
                 .foregroundStyle(palette.danger)
                 .multilineTextAlignment(.center)
         }
+    }
+
+    private var otaServerModeCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("", selection: $selectedServerMode) {
+                ForEach(OTAServerMode.allCases, id: \.rawValue) { mode in
+                    Text(mode.shortLabel(store.language)).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .onChange(of: selectedServerMode) { _, nextMode in
+                guard hasHydratedMode else { return }
+                store.signingDefaults.otaServerMode = nextMode
+                if let item = signedOutputItem {
+                    startOTA(for: item, mode: nextMode)
+                }
+            }
+
+            Text(selectedServerMode == .semiLocal
+                 ? L10n.t("Semi-Local HTTP truyền IPA trực tiếp qua 127.0.0.1 — ổn định nhất trên iOS 17/18/26, không lo hết hạn SSL.", "Semi-Local HTTP streams IPA locally via 127.0.0.1 — most reliable on iOS 17/18/26 with no SSL expiry.", lang: store.language)
+                 : L10n.t("Local HTTPS dùng chứng chỉ TLS nội bộ để phát cả manifest.plist và IPA trên máy.", "Local HTTPS uses an internal TLS cert for both manifest.plist and IPA locally.", lang: store.language))
+                .font(.system(size: 12))
+                .foregroundStyle(palette.secondaryText)
+        }
+        .padding(14)
+        .tAppBorderlessCard(palette: palette, cornerRadius: 16)
     }
 
     @ViewBuilder
@@ -303,20 +373,51 @@ struct QuickInstallSheet: View {
                     .buttonStyle(.plain)
                 }
             }
-        case .installing:
-            if let itmsURL = otaServer.itmsURL {
-                Button {
-                    openURL(itmsURL)
-                } label: {
-                    Label(L10n.t("Gửi lại lệnh cài đặt iOS", "Trigger iOS Install Prompt Again", lang: store.language), systemImage: "arrow.down.app.fill")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(palette.accent)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        case .installing(let signedItem):
+            VStack(spacing: 10) {
+                if let itmsURL = otaServer.itmsURL {
+                    Button {
+                        openURL(itmsURL)
+                    } label: {
+                        Label(L10n.t("Cài đặt lên thiết bị này", "Install on This Device", lang: store.language), systemImage: "arrow.down.app.fill")
+                            .font(.system(size: 15.5, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(palette.accent)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
+
+                HStack(spacing: 10) {
+                    if let installPage = otaServer.installPageURL {
+                        Button {
+                            safariInstallURL = installPage
+                        } label: {
+                            Label(L10n.t("Safari nội bộ", "In-App Safari", lang: store.language), systemImage: "safari.fill")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(palette.accent)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(palette.editPillBg)
+                                .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Button {
+                        shareIPAURL = store.ipaURL(for: signedItem)
+                    } label: {
+                        Label(L10n.t("Xuất IPA", "Export IPA", lang: store.language), systemImage: "square.and.arrow.up")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(palette.primaryText)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .tAppBorderlessCard(palette: palette, cornerRadius: 13)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         case .failed:
             if let activeItem {
@@ -336,6 +437,39 @@ struct QuickInstallSheet: View {
         default:
             EmptyView()
         }
+    }
+
+    private var traceLogCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+                    showTraceLog.toggle()
+                }
+            } label: {
+                HStack {
+                    Label(L10n.t("Nhật ký truyền OTA (\(otaServer.requestEvents.count))", "Live OTA Trace (\(otaServer.requestEvents.count))", lang: store.language), systemImage: "waveform.path.ecg")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.secondaryText)
+                    Spacer()
+                    TAppIOSChevronCircle(palette: palette, rotated: showTraceLog, size: 20)
+                }
+            }
+            .buttonStyle(.plain)
+
+            if showTraceLog {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(otaServer.requestEvents, id: \.self) { line in
+                        Text(line)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(palette.primaryText)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(.top, 4)
+            }
+        }
+        .padding(14)
+        .tAppBorderlessCard(palette: palette, cornerRadius: 16)
     }
 
     private func lanQRCard(url: URL, qr: UIImage) -> some View {
@@ -369,7 +503,7 @@ struct QuickInstallSheet: View {
         case .localIPA(let item, let autoStart):
             if item.isSigned {
                 signedOutputItem = item
-                startOTA(for: item)
+                startOTA(for: item, mode: selectedServerMode)
             } else if autoStart {
                 await signAndInstall(item)
             } else {
@@ -428,7 +562,7 @@ struct QuickInstallSheet: View {
         if let ipaFile = files.first(where: { ["ipa", "tipa"].contains($0.pathExtension.lowercased()) }) {
             do {
                 phase = .preparing(L10n.t("Đang nhập IPA vào Thư viện...", "Importing IPA into Library...", lang: store.language))
-                let imported = try ArchiveAndDebTool.importIPA(from: ipaFile, into: store)
+                let imported = try await ArchiveAndDebTool.importIPAAsync(from: ipaFile, into: store)
                 for f in files { try? FileManager.default.removeItem(at: f) }
 
                 switch mode {
@@ -446,10 +580,10 @@ struct QuickInstallSheet: View {
             return
         }
 
-        // Certificate packs (.zip/.ksign/.esigncert), .p12 + .mobileprovision, or tweaks (.deb/.dylib)
         if let archive = files.first(where: { ["zip", "ksign", "esigncert"].contains($0.pathExtension.lowercased()) }) {
             do {
-                let cert = try MobileProvisionParser.importCertificatePack(from: archive, into: store)
+                phase = .preparing(L10n.t("Đang giải nén & xác thực gói chứng chỉ...", "Extracting & verifying certificate pack...", lang: store.language))
+                let cert = try await MobileProvisionParser.importCertificatePackAsync(from: archive, into: store)
                 for f in files { try? FileManager.default.removeItem(at: f) }
                 dismiss()
                 onNonIPACompleted?(3, L10n.t("Đã nhập gói chứng chỉ \(cert.name) (\(cert.profileType)).", "Imported cert pack \(cert.name).", lang: store.language))
@@ -458,6 +592,7 @@ struct QuickInstallSheet: View {
                 dismiss()
                 onNeedCertPassword?(p12, prov, L10n.t("Đã giải nén .p12 và .mobileprovision. Nhập mật khẩu P12 để hoàn tất.", "Extracted .p12 and .mobileprovision. Enter P12 password.", lang: store.language))
             } catch {
+                for f in files { try? FileManager.default.removeItem(at: f) }
                 phase = .failed(error.localizedDescription)
             }
             return
@@ -479,7 +614,7 @@ struct QuickInstallSheet: View {
             return
         } else if let p12 {
             dismiss()
-            onNeedCertPassword?(p12, p12, L10n.t("Đã nhận \(p12.lastPathComponent). Chọn thêm file .mobileprovision.", "Received \(p12.lastPathComponent). Select matching .mobileprovision.", lang: store.language))
+            onNeedCertPassword?(p12, nil, L10n.t("Đã nhận \(p12.lastPathComponent). Chọn thêm file .mobileprovision.", "Received \(p12.lastPathComponent). Select matching .mobileprovision.", lang: store.language))
             return
         } else if let prov {
             let dest = store.extractedDir.appendingPathComponent(prov.lastPathComponent)
@@ -490,17 +625,17 @@ struct QuickInstallSheet: View {
             return
         }
 
-        let tweaks = files.filter { ["deb", "dylib"].contains($0.pathExtension.lowercased()) }
+        let tweaks = files.filter { ["deb", "dylib", "bundle"].contains($0.pathExtension.lowercased()) }
         if !tweaks.isEmpty {
             for url in tweaks {
                 let dest = store.tweaksDir.appendingPathComponent(url.lastPathComponent)
                 try? FileManager.default.removeItem(at: dest)
                 try? FileManager.default.moveItem(at: url, to: dest)
-                let size = Int64((try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-                let kind: TweakKind = url.pathExtension.lowercased() == "deb" ? .deb : .dylib
-                store.tweaks.insert(TweakItem(name: url.lastPathComponent, fileName: url.lastPathComponent, kind: kind, fileSize: size), at: 0)
+                let size = store.directoryOrFileSize(dest)
+                let ext = url.pathExtension.lowercased()
+                let kind: TweakKind = ext == "deb" ? .deb : (ext == "bundle" ? .bundle : .dylib)
+                store.upsertTweak(name: url.lastPathComponent, fileName: url.lastPathComponent, kind: kind, fileSize: size)
             }
-            store.saveTweaks()
             dismiss()
             onNonIPACompleted?(4, L10n.t("Đã thêm \(tweaks.count) tweak vào Kho Tweak.", "Added \(tweaks.count) tweak(s) to Vault.", lang: store.language))
             return
@@ -519,7 +654,7 @@ struct QuickInstallSheet: View {
             try FileManager.default.moveItem(at: downloaded, to: dest)
             defer { try? FileManager.default.removeItem(at: dest) }
 
-            let imported = try ArchiveAndDebTool.importIPA(from: dest, into: store)
+            let imported = try await ArchiveAndDebTool.importIPAAsync(from: dest, into: store)
             if autoInstall {
                 await signAndInstall(imported)
             } else {
@@ -535,34 +670,24 @@ struct QuickInstallSheet: View {
         var options = SigningOptions.fromDefaults(store.signingDefaults)
         let cert = chosenCertificate
         options.adHocSign = (cert == nil)
+        options.signingMode = (cert == nil) ? .adHoc : .certificate
 
         do {
             let signedItem = try await signer.signIPA(item: item, certificate: cert, options: options, store: store)
             signedOutputItem = signedItem
-            startOTA(for: signedItem)
+            startOTA(for: signedItem, mode: selectedServerMode)
         } catch {
             phase = .failed(error.localizedDescription)
         }
     }
 
-    private func startOTA(for signedItem: LocalIPAItem) {
+    private func startOTA(for signedItem: LocalIPAItem, mode: OTAServerMode) {
         hasAutoTriggeredITMS = false
         phase = .installing(signedItem)
         do {
-            try otaServer.start(for: signedItem, store: store)
+            try otaServer.start(for: signedItem, mode: mode, store: store)
         } catch {
             phase = .failed(error.localizedDescription)
         }
-    }
-
-    private func makeQRCode(from string: String) -> UIImage? {
-        let context = CIContext()
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(string.utf8)
-        filter.correctionLevel = "M"
-        guard let output = filter.outputImage else { return nil }
-        let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
-        guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else { return nil }
-        return UIImage(cgImage: cgImage)
     }
 }

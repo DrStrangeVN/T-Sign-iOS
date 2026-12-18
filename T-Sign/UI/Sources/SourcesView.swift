@@ -70,9 +70,10 @@ struct SourcesView: View {
     @State private var showSourceManager: Bool = false
     @State private var showWebBrowser: Bool = false
     @State private var statusBanner: String?
+    @State private var visibleLimit: Int = 80
 
     private var appUpdatesAvailable: [InstalledAppUpdate] {
-        sourceEngine.availableAppUpdates(for: store.localIPAs)
+        sourceEngine.cachedAppUpdates
     }
 
     private var enabledSources: [RepoSource] {
@@ -162,6 +163,12 @@ struct SourcesView: View {
 
                         compactControlBar
 
+                        if sourceEngine.isRefreshing && sourceEngine.refreshProgress > 0 && sourceEngine.refreshProgress < 1 {
+                            ProgressView(value: sourceEngine.refreshProgress)
+                                .tint(palette.accent)
+                                .padding(.horizontal, 4)
+                        }
+
                         if !sourceEngine.news.isEmpty && searchText.isEmpty {
                             newsCarouselSection
                         }
@@ -244,6 +251,9 @@ struct SourcesView: View {
             .sheet(isPresented: $showAddSource) { AddSourceSheet() }
             .sheet(isPresented: $showSourceManager) { SourceManagerSheet() }
             .sheet(isPresented: $showWebBrowser) { WebSnifferBrowserView() }
+            .onChange(of: searchText) { _, _ in visibleLimit = 80 }
+            .onChange(of: selectedCategory) { _, _ in visibleLimit = 80 }
+            .onChange(of: selectedSourceFilter) { _, _ in visibleLimit = 80 }
         }
     }
 
@@ -396,9 +406,10 @@ struct SourcesView: View {
     }
 
     private var appsListSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let matchedApps = filteredApps
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(L10n.t("Ứng dụng (\(filteredApps.count))", "Apps (\(filteredApps.count))", lang: store.language))
+                Text(L10n.t("Ứng dụng (\(matchedApps.count))", "Apps (\(matchedApps.count))", lang: store.language))
                     .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
                     .foregroundStyle(palette.secondaryText)
                 Spacer()
@@ -425,7 +436,7 @@ struct SourcesView: View {
             }
             .padding(.horizontal, 4)
 
-            if filteredApps.isEmpty {
+            if matchedApps.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: sourceEngine.isRefreshing ? "arrow.triangle.2.circlepath" : "tray")
                         .font(.system(size: 28, weight: .medium))
@@ -441,7 +452,7 @@ struct SourcesView: View {
                 .tAppBorderlessCard(palette: palette, cornerRadius: 16)
             } else {
                 LazyVStack(spacing: 0) {
-                    let visible = Array(filteredApps.prefix(150))
+                    let visible = Array(matchedApps.prefix(visibleLimit))
                     ForEach(Array(visible.enumerated()), id: \.element.id) { index, app in
                         StoreAppRow(
                             app: app,
@@ -454,6 +465,21 @@ struct SourcesView: View {
                     }
                 }
                 .tAppBorderlessCard(palette: palette, cornerRadius: 16)
+
+                if matchedApps.count > visibleLimit {
+                    Button {
+                        visibleLimit += 100
+                    } label: {
+                        Text(L10n.t("Hiển thị thêm (\(matchedApps.count - visibleLimit) ứng dụng còn lại)", "Load More (\(matchedApps.count - visibleLimit) remaining)", lang: store.language))
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(palette.accent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(palette.editPillBg)
+                            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
     }
@@ -482,10 +508,13 @@ struct SourcesView: View {
             Task {
                 var opts = SigningOptions.fromDefaults(store.signingDefaults)
                 opts.adHocSign = (store.activeCertificate == nil)
+                opts.signingMode = opts.adHocSign ? .adHoc : .certificate
                 do {
                     let signed = try await signer.signIPA(item: importedItem, certificate: store.activeCertificate, options: opts, store: store)
-                    statusBanner = L10n.t("Đã ký xong \(signed.displayName)", "Signed \(signed.displayName)", lang: store.language)
-                    if store.autoInstallAfterSign {
+                    statusBanner = signed.isSigned
+                        ? L10n.t("Đã ký xong \(signed.displayName)", "Signed \(signed.displayName)", lang: store.language)
+                        : L10n.t("Đã sửa & đóng gói \(signed.displayName)", "Modified \(signed.displayName)", lang: store.language)
+                    if signed.isSigned && store.autoInstallAfterSign {
                         pendingOTAItem = signed
                     }
                 } catch {

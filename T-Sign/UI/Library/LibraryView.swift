@@ -8,6 +8,7 @@ struct LibraryView: View {
     @EnvironmentObject var sourceEngine: SourceEngine
     @EnvironmentObject var downloader: TurboDownloadManager
     @EnvironmentObject var signer: TSignEngine
+    @EnvironmentObject var updater: AppUpdateManager
     @Environment(\.tAppIOSPalette) var palette
 
     @Binding var selectedTab: Int
@@ -26,6 +27,13 @@ struct LibraryView: View {
         let initialOptions: SigningOptions?
     }
 
+    struct LibraryCertPrompt: Identifiable {
+        let id = UUID()
+        let p12URL: URL
+        let provisionURL: URL?
+        let hint: String?
+    }
+
     @State private var segment: Segment = .unsigned
     @State private var searchText: String = ""
     @State private var pickerRequest: DocumentPickerSheetRequest?
@@ -37,12 +45,15 @@ struct LibraryView: View {
     @State private var selectedIDs: Set<UUID> = []
     @State private var isSelectionMode: Bool = false
     @State private var showBatchSign: Bool = false
+    @State private var showBulkInstall: Bool = false
+    @State private var isImportingFiles: Bool = false
+    @State private var certPrompt: LibraryCertPrompt?
     @State private var shareURL: URL?
     @State private var alertMessage: String?
 
     private var availableUpdatesByBundleID: [String: InstalledAppUpdate] {
         var map: [String: InstalledAppUpdate] = [:]
-        for upd in sourceEngine.availableAppUpdates(for: store.localIPAs) {
+        for upd in sourceEngine.cachedAppUpdates {
             map[upd.localIPA.bundleIdentifier.lowercased()] = upd
         }
         return map
@@ -68,7 +79,28 @@ struct LibraryView: View {
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
+                        if let update = updater.availableUpdate {
+                            AppUpdateBanner(
+                                update: update,
+                                onTapUpdate: { updater.showUpdateSheet = true },
+                                onTapDismiss: { updater.skipUpdate(update, store: store) }
+                            )
+                        }
+
                         activeCertificateBanner
+
+                        if isImportingFiles {
+                            HStack(spacing: 10) {
+                                ProgressView().tint(palette.accent)
+                                Text(L10n.t("Đang nhập & phân tích IPA...", "Importing & indexing IPA...", lang: store.language))
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(palette.primaryText)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .tAppBorderlessCard(palette: palette, cornerRadius: 14)
+                        }
 
                         Picker("", selection: $segment) {
                             let unsignedCount = store.localIPAs.filter { !$0.isSigned }.count
@@ -163,12 +195,33 @@ struct LibraryView: View {
                 Button(L10n.t("Huỷ", "Cancel", lang: store.language), role: .cancel) { directDownloadURL = "" }
             }
             .sheet(item: $signingRequest) { req in
-                SigningStudioSheet(item: req.item, initialOptions: req.initialOptions) { signedItem in
-                    segment = .signed
-                    if store.autoInstallAfterSign {
-                        pendingOTAItem = signedItem
+                SigningStudioSheet(item: req.item, initialOptions: req.initialOptions) { resultItem in
+                    if resultItem.isSigned {
+                        segment = .signed
+                        if store.autoInstallAfterSign {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
+                                pendingOTAItem = resultItem
+                            }
+                        }
+                    } else {
+                        segment = .unsigned
+                        let msg = L10n.t(
+                            "Đã sửa & đóng gói \(resultItem.displayName) vào mục Chưa ký (không ký chữ ký mã). Bạn có thể xuất tệp hoặc ký trước khi cài OTA.",
+                            "Modified & repacked \(resultItem.displayName) into Unsigned (not code-signed). Export the .ipa or sign it before OTA install.",
+                            lang: store.language
+                        )
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
+                            alertMessage = msg
+                        }
                     }
                 }
+            }
+            .sheet(item: $certPrompt) { prompt in
+                ImportCertSheet(
+                    preselectedP12URL: prompt.p12URL,
+                    preselectedProvisionURL: prompt.provisionURL,
+                    initialHint: prompt.hint
+                )
             }
             .sheet(item: $inspectTarget) { item in
                 IPAInspectorSheet(item: item)
@@ -180,6 +233,10 @@ struct LibraryView: View {
                     selectedIDs.removeAll()
                     segment = .signed
                 }
+            }
+            .sheet(isPresented: $showBulkInstall) {
+                let items = store.localIPAs.filter { selectedIDs.contains($0.id) }
+                BulkInstallSheet(items: items)
             }
             .sheet(isPresented: $showWebBrowser) {
                 WebSnifferBrowserView()
@@ -402,43 +459,83 @@ struct LibraryView: View {
     }
 
     private var batchActionBar: some View {
-        Button {
-            showBatchSign = true
-        } label: {
-            HStack {
-                Image(systemName: "signature")
-                Text(L10n.t("Ký hàng loạt \(selectedIDs.count) ứng dụng", "Batch Sign \(selectedIDs.count) Apps", lang: store.language))
-                    .font(.system(size: 15, weight: .bold))
+        HStack(spacing: 10) {
+            Button {
+                showBatchSign = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "signature")
+                    Text(L10n.t("Ký (\(selectedIDs.count))", "Sign (\(selectedIDs.count))", lang: store.language))
+                        .font(.system(size: 15, weight: .bold))
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .background(palette.accent)
+                .clipShape(Capsule())
+                .shadow(color: palette.controlShadow, radius: 12, y: 4)
             }
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
-            .background(palette.accent)
-            .clipShape(Capsule())
-            .shadow(color: palette.controlShadow, radius: 12, y: 4)
+            .buttonStyle(.plain)
+
+            if segment == .signed {
+                Button {
+                    showBulkInstall = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.down.app.fill")
+                        Text(L10n.t("Cài (\(selectedIDs.count))", "Install (\(selectedIDs.count))", lang: store.language))
+                            .font(.system(size: 15, weight: .bold))
+                    }
+                    .foregroundStyle(palette.accent)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(palette.card)
+                    .clipShape(Capsule())
+                    .shadow(color: palette.controlShadow, radius: 12, y: 4)
+                }
+                .buttonStyle(.plain)
+            }
         }
-        .buttonStyle(.plain)
     }
 
     private func handleImportedFiles(_ urls: [URL]) {
-        for url in urls {
-            let localCopy = TSignDocumentPicker.copyToTempSandbox(url, tempDir: store.tempDir)
-            defer { try? FileManager.default.removeItem(at: localCopy) }
-            let ext = localCopy.pathExtension.lowercased()
-            if ext == "ipa" || ext == "tipa" || ext == "zip" {
-                do {
-                    _ = try ArchiveAndDebTool.importIPA(from: localCopy, into: store)
-                    segment = .unsigned
-                } catch {
-                    if ext == "zip", let cert = try? MobileProvisionParser.importCertificatePack(from: localCopy, into: store) {
-                        selectedTab = 3
-                        alertMessage = L10n.t("Đây là gói chứng chỉ — đã nhập \(cert.name) vào tab Chứng chỉ.", "Detected cert pack — imported \(cert.name).", lang: store.language)
-                    } else {
-                        alertMessage = error.localizedDescription
+        guard !urls.isEmpty else { return }
+        let copies = urls.map { TSignDocumentPicker.copyToTempSandbox($0, tempDir: store.tempDir) }
+        isImportingFiles = true
+        Task {
+            defer { isImportingFiles = false }
+            for localCopy in copies {
+                defer { try? FileManager.default.removeItem(at: localCopy) }
+                let ext = localCopy.pathExtension.lowercased()
+                if ext == "ipa" || ext == "tipa" || ext == "zip" {
+                    do {
+                        _ = try await ArchiveAndDebTool.importIPAAsync(from: localCopy, into: store)
+                        segment = .unsigned
+                    } catch {
+                        if ext == "zip" {
+                            do {
+                                let cert = try await MobileProvisionParser.importCertificatePackAsync(from: localCopy, into: store)
+                                selectedTab = 3
+                                alertMessage = L10n.t("Đây là gói chứng chỉ — đã nhập \(cert.name) vào tab Chứng chỉ.", "Detected cert pack — imported \(cert.name).", lang: store.language)
+                            } catch CertImportError.passwordRequiredForPack(let p12URL, let provURL) {
+                                let hint = L10n.t(
+                                    "Phát hiện gói chứng chỉ .zip cần mật khẩu. Nhập mật khẩu P12 bên dưới để hoàn tất.",
+                                    "Detected password-protected cert pack .zip. Enter the P12 password below.",
+                                    lang: store.language
+                                )
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
+                                    certPrompt = LibraryCertPrompt(p12URL: p12URL, provisionURL: provURL, hint: hint)
+                                }
+                            } catch {
+                                alertMessage = error.localizedDescription
+                            }
+                        } else {
+                            alertMessage = error.localizedDescription
+                        }
                     }
+                } else {
+                    alertMessage = L10n.t("Định dạng chưa hỗ trợ: .\(ext)", "Unsupported file: .\(ext)", lang: store.language)
                 }
-            } else {
-                alertMessage = L10n.t("Định dạng chưa hỗ trợ: .\(ext)", "Unsupported file: .\(ext)", lang: store.language)
             }
         }
     }
@@ -462,6 +559,26 @@ private struct LocalIPARow: View {
 
     @EnvironmentObject var store: WorkspaceStore
     @Environment(\.tAppIOSPalette) var palette
+
+    private var metadataLine: Text {
+        var result = Text("v\(item.version)")
+            .font(.system(size: 11, weight: .medium).monospacedDigit())
+            .foregroundColor(palette.accent)
+        result = result + Text(" · \(item.formattedSize)")
+            .font(.system(size: 11).monospacedDigit())
+            .foregroundColor(palette.secondaryText)
+        if let minOS = item.minOSVersion, !minOS.isEmpty {
+            result = result + Text(" · iOS \(minOS)+")
+                .font(.system(size: 10.5).monospacedDigit())
+                .foregroundColor(palette.secondaryText)
+        }
+        if let certName = item.signedWithCertName {
+            result = result + Text(" · \(certName)")
+                .font(.system(size: 11))
+                .foregroundColor(item.isSigned ? palette.success : palette.accent)
+        }
+        return result
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -505,20 +622,9 @@ private struct LocalIPARow: View {
                         .foregroundStyle(palette.secondaryText)
                         .lineLimit(1)
 
-                    HStack(spacing: 8) {
-                        Text("v\(item.version)")
-                            .font(.system(size: 11, weight: .medium).monospacedDigit())
-                            .foregroundStyle(palette.accent)
-                        Text(item.formattedSize)
-                            .font(.system(size: 11).monospacedDigit())
-                            .foregroundStyle(palette.secondaryText)
-                        if let certName = item.signedWithCertName {
-                            Text(certName)
-                                .font(.system(size: 11))
-                                .foregroundStyle(palette.success)
-                                .lineLimit(1)
-                        }
-                    }
+                    metadataLine
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
                 }
 
                 Spacer(minLength: 6)
@@ -530,13 +636,16 @@ private struct LocalIPARow: View {
                             systemImage: item.isSigned ? "arrow.down.app" : "bolt.fill"
                         )
                         .font(.system(size: 13, weight: .bold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 13)
+                        .padding(.horizontal, 12)
                         .padding(.vertical, 7)
                         .background(palette.accent)
                         .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
+                    .layoutPriority(2)
 
                     Menu {
                         Button(action: onSign) {

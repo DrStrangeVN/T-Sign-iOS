@@ -5,17 +5,35 @@ import SwiftUI
 import UIKit
 import UserNotifications
 
+public enum SelfUpdateStrategy: String, CaseIterable, Sendable {
+    case inPlaceOTA
+    case sideBySideOTA
+    case exportIPA
+
+    public func label(_ lang: AppLanguage) -> String {
+        switch (self, lang) {
+        case (.inPlaceOTA, .vi): return "Cập nhật đè qua OTA (Giữ dữ liệu)"
+        case (.inPlaceOTA, .en): return "In-Place OTA Update (Keep Data)"
+        case (.sideBySideOTA, .vi): return "Cài song song (Đổi Bundle ID)"
+        case (.sideBySideOTA, .en): return "Install Side-by-Side (New ID)"
+        case (.exportIPA, .vi): return "Tải & Chia sẻ IPA (TrollStore)"
+        case (.exportIPA, .en): return "Download & Share IPA (TrollStore)"
+        }
+    }
+}
+
 public enum UpdateInstallStage: Equatable, Sendable {
     case idle
-    case downloading(Double)
+    case downloading(progress: Double, bytesPerSecond: Double)
+    case verifying
     case signing(String)
     case hostingOTA
-    case readyToInstall(itmsURL: URL, signedIPAURL: URL)
+    case readyToInstall(itmsURL: URL?, installPageURL: URL?, signedIPAURL: URL)
     case failed(String)
 
     public var isBusy: Bool {
         switch self {
-        case .downloading, .signing, .hostingOTA:
+        case .downloading, .verifying, .signing, .hostingOTA:
             return true
         default:
             return false
@@ -26,6 +44,7 @@ public enum UpdateInstallStage: Equatable, Sendable {
 public enum UpdateCheckError: LocalizedError {
     case invalidResponse
     case missingIPAAsset
+    case checksumMismatch(expected: String, actual: String)
 
     public var errorDescription: String? {
         switch self {
@@ -33,7 +52,135 @@ public enum UpdateCheckError: LocalizedError {
             return "Phản hồi kiểm tra cập nhật không hợp lệ."
         case .missingIPAAsset:
             return "Bản phát hành chưa đính kèm tệp cài đặt .ipa."
+        case .checksumMismatch(let expected, let actual):
+            return "Tệp cập nhật không khớp SHA-256 (kỳ vọng \(expected.prefix(12))…, nhận \(actual.prefix(12))…)."
         }
+    }
+}
+
+/// High-speed native `URLSessionDownloadDelegate` wrapper for streaming release IPAs to disk without blocking MainActor.
+private final class ReleaseStreamDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<URL, Error>?
+    private var onProgress: (@Sendable (Double, Double) -> Void)?
+    private var destinationURL: URL?
+    private var lastTime = Date()
+    private var lastBytes: Int64 = 0
+    private var session: URLSession?
+
+    private func finish(with result: Result<URL, Error>) {
+        lock.lock()
+        let cont = continuation
+        continuation = nil
+        let activeSession = session
+        session = nil
+        onProgress = nil
+        lock.unlock()
+
+        activeSession?.finishTasksAndInvalidate()
+        cont?.resume(with: result)
+    }
+
+    private func cancelActiveSession() {
+        lock.lock()
+        let cont = continuation
+        continuation = nil
+        let activeSession = session
+        session = nil
+        onProgress = nil
+        lock.unlock()
+
+        activeSession?.invalidateAndCancel()
+        cont?.resume(throwing: CancellationError())
+    }
+
+    func download(
+        url: URL,
+        userAgent: String,
+        to destURL: URL,
+        onProgress: @escaping @Sendable (Double, Double) -> Void
+    ) async throws -> URL {
+        lock.lock()
+        self.destinationURL = destURL
+        self.onProgress = onProgress
+        self.lastTime = Date()
+        self.lastBytes = 0
+        lock.unlock()
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                let config = URLSessionConfiguration.ephemeral
+                config.timeoutIntervalForRequest = 30
+                config.timeoutIntervalForResource = 600
+                let urlSession = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+
+                lock.lock()
+                self.continuation = cont
+                self.session = urlSession
+                lock.unlock()
+
+                var req = URLRequest(url: url)
+                req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+                urlSession.downloadTask(with: req).resume()
+            }
+        } onCancel: { [weak self] in
+            self?.cancelActiveSession()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        let now = Date()
+        lock.lock()
+        let elapsed = now.timeIntervalSince(lastTime)
+        var callback: (@Sendable (Double, Double) -> Void)?
+        var speed: Double = 0
+        if elapsed >= 0.12 {
+            speed = Double(max(0, totalBytesWritten - lastBytes)) / elapsed
+            lastTime = now
+            lastBytes = totalBytesWritten
+            callback = onProgress
+        }
+        lock.unlock()
+
+        if let callback {
+            let pct = totalBytesExpectedToWrite > 0
+                ? min(0.99, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
+                : 0
+            callback(pct, speed)
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        lock.lock()
+        let destURL = destinationURL
+        lock.unlock()
+
+        guard let destURL else {
+            finish(with: .failure(URLError(.cannotCreateFile)))
+            return
+        }
+        if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            finish(with: .failure(URLError(.badServerResponse)))
+            return
+        }
+        do {
+            try? FileManager.default.removeItem(at: destURL)
+            try FileManager.default.moveItem(at: location, to: destURL)
+            finish(with: .success(destURL))
+        } catch {
+            finish(with: .failure(error))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let error else { return }
+        finish(with: .failure(error))
     }
 }
 
@@ -52,16 +199,27 @@ public final class AppUpdateManager: ObservableObject {
     @Published public var showUpdateSheet: Bool = false
 
     public var currentVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.3.0"
     }
 
     public var currentBuild: String {
-        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "2"
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "6"
     }
 
     private init() {}
 
     // MARK: - Pure Testable Parsers
+
+    nonisolated public static func extractSHA256(from text: String) -> String? {
+        let pattern = #"(?i)sha-?256[:\s`]*([0-9a-f]{64})"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              match.numberOfRanges >= 2,
+              let range = Range(match.range(at: 1), in: text) else {
+            return nil
+        }
+        return String(text[range]).lowercased()
+    }
 
     nonisolated public static func parseGitHubReleaseJSON(_ data: Data) throws -> AppReleaseUpdate {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -89,6 +247,12 @@ public final class AppUpdateManager: ObservableObject {
         else if let s = ipaAsset["size"] as? Int { size = Int64(s) }
         else { size = nil }
 
+        let digestFromAsset: String? = (ipaAsset["digest"] as? String).flatMap { raw in
+            let stripped = raw.replacingOccurrences(of: "sha256:", with: "")
+            return stripped.count == 64 ? stripped.lowercased() : nil
+        }
+        let sha256 = digestFromAsset ?? extractSHA256(from: body)
+
         return AppReleaseUpdate(
             version: cleanVersion,
             tagName: tagName,
@@ -97,7 +261,8 @@ public final class AppUpdateManager: ObservableObject {
             downloadURL: dlURL,
             publishedAt: publishedAt,
             fileSize: size,
-            htmlURL: htmlURL
+            htmlURL: htmlURL,
+            sha256: sha256
         )
     }
 
@@ -121,6 +286,8 @@ public final class AppUpdateManager: ObservableObject {
         else if let s = latest["size"] as? Int { size = Int64(s) }
         else { size = nil }
 
+        let sha = (latest["sha256"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
         return AppReleaseUpdate(
             version: SemVer.clean(version),
             tagName: "v\(SemVer.clean(version))",
@@ -129,11 +296,26 @@ public final class AppUpdateManager: ObservableObject {
             downloadURL: dlURL,
             publishedAt: latest["date"] as? String,
             fileSize: size,
-            htmlURL: URL(string: "https://github.com/DrStrangeVN/T-Sign-iOS/releases")
+            htmlURL: URL(string: "https://github.com/DrStrangeVN/T-Sign-iOS/releases"),
+            sha256: (sha?.count == 64) ? sha : nil
         )
     }
 
+    /// Selects the newest candidate from GitHub Releases and `app-repo.json` (resilient to API rate limits or CDN lag).
+    nonisolated public static func pickNewestRelease(_ candidates: [AppReleaseUpdate]) -> AppReleaseUpdate? {
+        candidates.max { a, b in
+            SemVer.compare(a.version, b.version) == .orderedAscending
+        }
+    }
+
     // MARK: - Update Check
+
+    public func checkForUpdatesIfStale(minInterval: TimeInterval = 1800, store: WorkspaceStore = .shared) async {
+        if let last = lastCheckedDate, Date().timeIntervalSince(last) < minInterval {
+            return
+        }
+        await checkForUpdates(manual: false, store: store)
+    }
 
     public func checkForUpdates(manual: Bool = false, store: WorkspaceStore = .shared) async {
         guard !isChecking else { return }
@@ -146,43 +328,49 @@ public final class AppUpdateManager: ObservableObject {
             lastCheckedDate = Date()
         }
 
-        var foundUpdate: AppReleaseUpdate?
+        let ua = "T-Sign/\(currentVersion)"
+        var candidates: [AppReleaseUpdate] = []
+        var networkError: String?
 
-        // Primary: GitHub Releases Latest API
-        do {
-            var req = URLRequest(url: Self.githubLatestReleaseURL)
-            req.timeoutInterval = 10
-            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-            req.setValue("T-Sign/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-            let (data, response) = try await URLSession.shared.data(for: req)
-            if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
-                foundUpdate = try Self.parseGitHubReleaseJSON(data)
-            }
-        } catch {
-            // Fall through to app-repo.json fallback
-        }
+        async let ghResult: AppReleaseUpdate? = {
+            do {
+                var req = URLRequest(url: Self.githubLatestReleaseURL)
+                req.timeoutInterval = 10
+                req.cachePolicy = .reloadIgnoringLocalCacheData
+                req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+                req.setValue(ua, forHTTPHeaderField: "User-Agent")
+                let (data, response) = try await URLSession.shared.data(for: req)
+                if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+                    return try Self.parseGitHubReleaseJSON(data)
+                }
+            } catch {}
+            return nil
+        }()
 
-        // Fallback: app-repo.json on main
-        if foundUpdate == nil {
+        async let repoResult: (update: AppReleaseUpdate?, err: String?) = {
             do {
                 var req = URLRequest(url: Self.fallbackRepoURL)
                 req.timeoutInterval = 10
                 req.cachePolicy = .reloadIgnoringLocalCacheData
-                req.setValue("T-Sign/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+                req.setValue(ua, forHTTPHeaderField: "User-Agent")
                 let (data, response) = try await URLSession.shared.data(for: req)
                 if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
-                    foundUpdate = try Self.parseRepoFallbackJSON(data)
+                    return (try Self.parseRepoFallbackJSON(data), nil)
                 }
             } catch {
-                if manual {
-                    lastCheckError = error.localizedDescription
-                }
+                return (nil, error.localizedDescription)
             }
-        }
+            return (nil, nil)
+        }()
 
-        guard let candidate = foundUpdate else {
-            if manual && lastCheckError == nil {
-                lastCheckError = store.language == .vi ? "Không kết nối được máy chủ phát hành." : "Unable to reach update server."
+        if let gh = await ghResult { candidates.append(gh) }
+        let repo = await repoResult
+        if let r = repo.update { candidates.append(r) }
+        networkError = repo.err
+
+        guard let candidate = Self.pickNewestRelease(candidates) else {
+            if manual {
+                lastCheckError = networkError ?? (store.language == .vi ? "Không kết nối được máy chủ phát hành." : "Unable to reach update server.")
             }
             return
         }
@@ -212,34 +400,81 @@ public final class AppUpdateManager: ObservableObject {
         showUpdateSheet = false
     }
 
-    // MARK: - 1-Tap Self-OTA Download -> Sign -> Install
+    public func resetStage() {
+        updateStage = .idle
+    }
+
+    // MARK: - 1-Tap Self-OTA Download -> Verify -> Sign -> Install
 
     public func performSelfOTAUpdate(
         update: AppReleaseUpdate,
         certificate: CertificateRecord?,
         adhoc: Bool,
+        strategy: SelfUpdateStrategy = .inPlaceOTA,
         store: WorkspaceStore = .shared
     ) async {
         guard !updateStage.isBusy else { return }
-        updateStage = .downloading(0.0)
-        store.appendLog("Updater", "Bắt đầu tải T-Sign \(update.tagName) cho cập nhật OTA...", level: .info)
+        updateStage = .downloading(progress: 0.0, bytesPerSecond: 0)
+        store.appendLog("Updater", "Bắt đầu tải T-Sign \(update.tagName) (\(strategy.rawValue))...", level: .info)
+
+        BackgroundKeepAlive.shared.retain(reason: "self-update", enabled: store.keepAliveEnabled)
+        defer {
+            BackgroundKeepAlive.shared.release(reason: "self-update")
+        }
 
         do {
-            let downloadedURL = try await downloadReleaseIPA(from: update.downloadURL, version: update.version, store: store)
-            updateStage = .signing(store.language == .vi ? "Đang giải nén & bảo toàn Bundle ID..." : "Preparing bundle...")
+            let destURL = store.downloadsDir.appendingPathComponent("T-Sign-\(update.version)-update.ipa")
+            let downloader = ReleaseStreamDownloader()
+            let downloadedURL = try await downloader.download(
+                url: update.downloadURL,
+                userAgent: "T-Sign/\(currentVersion)",
+                to: destURL
+            ) { [weak self] pct, speed in
+                Task { @MainActor in
+                    guard let self, case .downloading = self.updateStage else { return }
+                    self.updateStage = .downloading(progress: pct, bytesPerSecond: speed)
+                }
+            }
 
-            let importedRaw = try ArchiveAndDebTool.importIPA(from: downloadedURL, into: store, isSigned: false)
+            if let expectedSHA = update.sha256, !expectedSHA.isEmpty {
+                updateStage = .verifying
+                let actualSHA = await Task.detached(priority: .userInitiated) {
+                    ArchiveAndDebTool.sha256Hex(of: downloadedURL) ?? ""
+                }.value
+                if actualSHA.isEmpty || actualSHA.lowercased() != expectedSHA.lowercased() {
+                    try? FileManager.default.removeItem(at: downloadedURL)
+                    throw UpdateCheckError.checksumMismatch(expected: expectedSHA, actual: actualSHA)
+                }
+            }
+
+            updateStage = .signing(store.language == .vi ? "Đang nhập & chuẩn bị gói cập nhật..." : "Preparing update package...")
+            let importedRaw = try await ArchiveAndDebTool.importIPAAsync(from: downloadedURL, into: store, isSigned: false)
+            try? FileManager.default.removeItem(at: downloadedURL)
+
+            if strategy == .exportIPA && (adhoc || certificate == nil) {
+                // Export raw unsigned/ad-hoc IPA immediately for TrollStore
+                let rawURL = store.ipaURL(for: importedRaw)
+                updateStage = .readyToInstall(itmsURL: nil, installPageURL: nil, signedIPAURL: rawURL)
+                store.appendLog("Updater", "Đã tải xong T-Sign \(update.tagName) để chia sẻ/TrollStore", level: .success)
+                return
+            }
+
+            let baseBundleID = Bundle.main.bundleIdentifier ?? "com.tsign.ios"
+            let cleanVerSlug = update.version.replacingOccurrences(of: ".", with: "")
+            let targetBundleID = (strategy == .sideBySideOTA) ? "\(baseBundleID).v\(cleanVerSlug)" : baseBundleID
+            let targetName = (strategy == .sideBySideOTA) ? "T-Sign \(update.version)" : "T-Sign"
 
             var signOptions = SigningOptions.fromDefaults(store.signingDefaults)
-            signOptions.displayName = "T-Sign"
-            // Preserve current running bundle identifier so iOS performs an in-place OTA overwrite keeping app data!
-            signOptions.bundleIdentifier = Bundle.main.bundleIdentifier ?? "com.tsign.ios"
+            signOptions.displayName = targetName
+            signOptions.bundleIdentifier = targetBundleID
             signOptions.version = update.version
             signOptions.adHocSign = adhoc || (certificate == nil)
+            signOptions.signingMode = signOptions.adHocSign ? .adHoc : .certificate
             signOptions.ppqProtection = false
             signOptions.ppqRandomSuffix = false
             signOptions.removePlugIns = false
             signOptions.removeWatchApp = false
+            signOptions.removeProvisioningAfterSign = false
 
             updateStage = .signing(store.language == .vi ? "Đang ký T-Sign \(update.version)..." : "Signing T-Sign \(update.version)...")
             let signedItem = try await TSignEngine.shared.signIPA(
@@ -248,71 +483,43 @@ public final class AppUpdateManager: ObservableObject {
                 options: signOptions,
                 store: store
             )
+            // Remove temporary unsigned self-update IPA so the Library doesn't accumulate duplicates.
+            store.deleteIPA(importedRaw)
             let signedIPAURL = store.ipaURL(for: signedItem)
+
+            if strategy == .exportIPA {
+                updateStage = .readyToInstall(itmsURL: nil, installPageURL: nil, signedIPAURL: signedIPAURL)
+                store.appendLog("Updater", "Sẵn sàng chia sẻ T-Sign \(update.tagName) đã ký", level: .success)
+                return
+            }
 
             updateStage = .hostingOTA
             try LocalOTAServer.shared.start(for: signedItem, store: store)
 
-            // Wait briefly for NWListener to bind active port and mint itms-services URL
-            for _ in 0..<25 {
+            for _ in 0..<30 {
                 if LocalOTAServer.shared.itmsURL != nil { break }
+                if case .failed(let msg) = LocalOTAServer.shared.state {
+                    throw TSignError.zsignFailed(msg)
+                }
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
 
+            if case .failed(let msg) = LocalOTAServer.shared.state {
+                throw TSignError.zsignFailed(msg)
+            }
             guard let itmsURL = LocalOTAServer.shared.itmsURL else {
                 throw TSignError.zsignFailed("Máy chủ OTA nội bộ chưa khởi động kịp.")
             }
 
-            updateStage = .readyToInstall(itmsURL: itmsURL, signedIPAURL: signedIPAURL)
+            let installPage = LocalOTAServer.shared.installPageURL
+            updateStage = .readyToInstall(itmsURL: itmsURL, installPageURL: installPage, signedIPAURL: signedIPAURL)
             store.appendLog("Updater", "Sẵn sàng tự cập nhật OTA T-Sign \(update.tagName) tại cổng \(LocalOTAServer.shared.activePort)", level: .success)
 
-            await MainActor.run {
-                UIApplication.shared.open(itmsURL)
-            }
+            _ = await UIApplication.shared.open(itmsURL)
         } catch {
             updateStage = .failed(error.localizedDescription)
             store.appendLog("Updater", "Cập nhật OTA thất bại: \(error.localizedDescription)", level: .error)
         }
-    }
-
-    private func downloadReleaseIPA(from url: URL, version: String, store: WorkspaceStore) async throws -> URL {
-        let destURL = store.downloadsDir.appendingPathComponent("T-Sign-\(version)-update.ipa")
-        try? FileManager.default.removeItem(at: destURL)
-
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 120
-        req.setValue("T-Sign/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-
-        let (asyncBytes, response) = try await URLSession.shared.bytes(for: req)
-        let expectedLength = response.expectedContentLength
-
-        FileManager.default.createFile(atPath: destURL.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: destURL)
-        defer { try? handle.close() }
-
-        var buffer = Data()
-        buffer.reserveCapacity(65_536)
-        var received: Int64 = 0
-        var lastReportTime = Date()
-
-        for try await byte in asyncBytes {
-            buffer.append(byte)
-            received += 1
-            if buffer.count >= 65_536 {
-                try handle.write(contentsOf: buffer)
-                buffer.removeAll(keepingCapacity: true)
-                let now = Date()
-                if now.timeIntervalSince(lastReportTime) >= 0.08, expectedLength > 0 {
-                    updateStage = .downloading(min(0.99, Double(received) / Double(expectedLength)))
-                    lastReportTime = now
-                }
-            }
-        }
-        if !buffer.isEmpty {
-            try handle.write(contentsOf: buffer)
-        }
-        updateStage = .downloading(1.0)
-        return destURL
     }
 
     // MARK: - Local Notifications (Updates & Cert Expiry)
@@ -343,6 +550,7 @@ public final class AppUpdateManager: ObservableObject {
     }
 
     public func scheduleCertExpiryNotification(for cert: CertificateRecord, lang: AppLanguage = .vi) {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         Task {
             guard await requestNotificationPermissionIfNeeded() else { return }
             let center = UNUserNotificationCenter.current()

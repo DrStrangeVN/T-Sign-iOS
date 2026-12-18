@@ -81,7 +81,265 @@ public enum ArchiveAndDebTool {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    // MARK: - IPA Import & Deep Bundle Inspection
+    // MARK: - IPA Import & Deep Bundle Inspection (Fast Selective ZIP Streaming)
+
+    public struct ExtractedIPAMetadata: Sendable {
+        public let displayName: String
+        public let bundleIdentifier: String
+        public let version: String
+        public let minOSVersion: String?
+        public let dylibs: [String]
+        public let hasWatchApp: Bool
+        public let pluginCount: Int
+        public let iconData: Data?
+        public let fileSize: Int64
+        public let sha256: String?
+    }
+
+    /// Reads IPA metadata by selectively extracting only Info.plist, icon, and main executable from the ZIP archive.
+    /// Avoids unpacking hundreds of megabytes of app assets just to import or inspect an IPA.
+    public static func extractMetadataFast(from ipaURL: URL, tempRoot: URL) throws -> ExtractedIPAMetadata {
+        let fm = FileManager.default
+        let staging = tempRoot.appendingPathComponent("fastmeta-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: staging) }
+
+        let fileSize = Int64((try? ipaURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        let sha = sha256Hex(of: ipaURL)
+
+        if let archive = try? Archive(url: ipaURL, accessMode: .read) {
+            var appPrefix: String?
+            var infoEntry: Entry?
+            var hasWatch = false
+            var pluginNames = Set<String>()
+            var rootPNGEntries: [Entry] = []
+
+            for entry in archive {
+                let p = entry.path
+                guard p.hasPrefix("Payload/") else { continue }
+                let comps = p.split(separator: "/")
+                guard comps.count >= 2, comps[1].lowercased().hasSuffix(".app") else { continue }
+                let prefix = "Payload/\(comps[1])/"
+                if appPrefix == nil {
+                    appPrefix = prefix
+                }
+                guard p.hasPrefix(appPrefix!) else { continue }
+
+                let rel = String(p.dropFirst(appPrefix!.count))
+                if rel == "Info.plist" {
+                    infoEntry = entry
+                } else if rel.hasPrefix("Watch/") {
+                    hasWatch = true
+                } else if rel.hasPrefix("PlugIns/") {
+                    let sub = rel.dropFirst("PlugIns/".count).split(separator: "/")
+                    if let first = sub.first, first.lowercased().hasSuffix(".appex") {
+                        pluginNames.insert(String(first))
+                    }
+                } else if !rel.contains("/"), rel.lowercased().hasSuffix(".png") {
+                    rootPNGEntries.append(entry)
+                }
+            }
+
+            if let appPrefix, let infoEntry {
+                var infoData = Data()
+                _ = try archive.extract(infoEntry) { infoData.append($0) }
+                guard let plist = try? PropertyListSerialization.propertyList(from: infoData, options: [], format: nil) as? [String: Any] else {
+                    throw ArchiveError.invalidInfoPlist
+                }
+
+                let appFolderName = URL(fileURLWithPath: appPrefix).deletingPathExtension().lastPathComponent
+                let displayName = nonEmpty(plist["CFBundleDisplayName"] as? String)
+                    ?? nonEmpty(plist["CFBundleName"] as? String)
+                    ?? appFolderName
+                let bundleID = nonEmpty(plist["CFBundleIdentifier"] as? String) ?? "com.unknown.app"
+                let version = nonEmpty(plist["CFBundleShortVersionString"] as? String)
+                    ?? nonEmpty(plist["CFBundleVersion"] as? String)
+                    ?? "1.0"
+                let minOS = nonEmpty(plist["MinimumOSVersion"] as? String)
+                let execName = nonEmpty(plist["CFBundleExecutable"] as? String) ?? ""
+
+                var dylibs: [String] = []
+                if !execName.isEmpty, let execEntry = archive["\(appPrefix)\(execName)"] {
+                    let execOut = staging.appendingPathComponent("exec.bin")
+                    _ = try? archive.extract(execEntry, to: execOut)
+                    if fm.fileExists(atPath: execOut.path) {
+                        dylibs = Zsign.listDylibs(appExecutable: execOut.path)
+                    }
+                }
+
+                let iconData = extractBestIconFromArchive(
+                    archive: archive,
+                    rootPNGEntries: rootPNGEntries,
+                    infoPlist: plist
+                )
+
+                return ExtractedIPAMetadata(
+                    displayName: displayName,
+                    bundleIdentifier: bundleID,
+                    version: version,
+                    minOSVersion: minOS,
+                    dylibs: dylibs,
+                    hasWatchApp: hasWatch,
+                    pluginCount: pluginNames.count,
+                    iconData: iconData,
+                    fileSize: fileSize,
+                    sha256: sha
+                )
+            }
+        }
+
+        // Fallback to full unzip for non-standard ZIP layouts
+        try fm.unzipItem(at: ipaURL, to: staging)
+        let appDir = try findPayloadApp(in: staging)
+        let infoPlistURL = appDir.appendingPathComponent("Info.plist")
+
+        guard let infoData = try? Data(contentsOf: infoPlistURL),
+              let plist = try? PropertyListSerialization.propertyList(from: infoData, options: [], format: nil) as? [String: Any] else {
+            throw ArchiveError.invalidInfoPlist
+        }
+
+        let displayName = nonEmpty(plist["CFBundleDisplayName"] as? String)
+            ?? nonEmpty(plist["CFBundleName"] as? String)
+            ?? appDir.deletingPathExtension().lastPathComponent
+        let bundleID = nonEmpty(plist["CFBundleIdentifier"] as? String) ?? "com.unknown.app"
+        let version = nonEmpty(plist["CFBundleShortVersionString"] as? String)
+            ?? nonEmpty(plist["CFBundleVersion"] as? String)
+            ?? "1.0"
+        let minOS = nonEmpty(plist["MinimumOSVersion"] as? String)
+
+        let executableName = nonEmpty(plist["CFBundleExecutable"] as? String) ?? ""
+        let execURL = appDir.appendingPathComponent(executableName)
+        let dylibs: [String] = (!executableName.isEmpty && fm.fileExists(atPath: execURL.path))
+            ? Zsign.listDylibs(appExecutable: execURL.path)
+            : []
+
+        let hasWatch = fm.fileExists(atPath: appDir.appendingPathComponent("Watch").path)
+        let pluginsURL = appDir.appendingPathComponent("PlugIns")
+        let pluginCount = (try? fm.contentsOfDirectory(atPath: pluginsURL.path).filter { $0.lowercased().hasSuffix(".appex") }.count) ?? 0
+        let iconData = extractBestIconData(from: appDir, infoPlist: plist)
+
+        return ExtractedIPAMetadata(
+            displayName: displayName,
+            bundleIdentifier: bundleID,
+            version: version,
+            minOSVersion: minOS,
+            dylibs: dylibs,
+            hasWatchApp: hasWatch,
+            pluginCount: pluginCount,
+            iconData: iconData,
+            fileSize: fileSize,
+            sha256: sha
+        )
+    }
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let v = value?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty else { return nil }
+        return v
+    }
+
+    private static func iconCandidatePrefixes(from infoPlist: [String: Any]) -> [String] {
+        var candidateNames: [String] = []
+        for iconsKey in ["CFBundleIcons", "CFBundleIcons~ipad"] {
+            if let icons = infoPlist[iconsKey] as? [String: Any],
+               let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
+               let files = primary["CFBundleIconFiles"] as? [String] {
+                candidateNames.append(contentsOf: files.reversed())
+            }
+        }
+        if let legacy = infoPlist["CFBundleIconFiles"] as? [String] {
+            candidateNames.append(contentsOf: legacy.reversed())
+        }
+        if let single = infoPlist["CFBundleIconFile"] as? String {
+            candidateNames.append(single)
+        }
+        candidateNames.append(contentsOf: ["AppIcon60x60@3x", "AppIcon60x60@2x", "AppIcon76x76@2x~ipad", "Icon-60@3x", "Icon"])
+        return candidateNames
+    }
+
+    private static func extractBestIconFromArchive(
+        archive: Archive,
+        rootPNGEntries: [Entry],
+        infoPlist: [String: Any]
+    ) -> Data? {
+        let prefixes = iconCandidatePrefixes(from: infoPlist)
+        for prefix in prefixes {
+            let matches = rootPNGEntries.filter { entry in
+                let base = URL(fileURLWithPath: entry.path).deletingPathExtension().lastPathComponent
+                return base == prefix || base.hasPrefix(prefix)
+            }.sorted { $0.path.count > $1.path.count }
+            for entry in matches {
+                var data = Data()
+                if (try? archive.extract(entry) { data.append($0) }) != nil, UIImage(data: data) != nil {
+                    return data
+                }
+            }
+        }
+        if let anyIcon = rootPNGEntries.first(where: { $0.path.lowercased().contains("appicon") }) {
+            var data = Data()
+            if (try? archive.extract(anyIcon) { data.append($0) }) != nil, UIImage(data: data) != nil {
+                return data
+            }
+        }
+        return nil
+    }
+
+    /// Background-safe async IPA import (zero main-thread freeze even for 1GB+ IPAs).
+    public static func importIPAAsync(
+        from sourceURL: URL,
+        into store: WorkspaceStore,
+        isSigned: Bool = false,
+        signedWithCertName: String? = nil,
+        injectedTweaks: [String] = []
+    ) async throws -> LocalIPAItem {
+        let targetDir = await MainActor.run { isSigned ? store.signedDir : store.ipasDir }
+        let tempDir = await MainActor.run { store.tempDir }
+        let iconsDir = await MainActor.run { store.iconsDir }
+
+        let fileID = UUID()
+        let fileName = "\(fileID.uuidString).ipa"
+        let destURL = targetDir.appendingPathComponent(fileName)
+
+        let prepared: (meta: ExtractedIPAMetadata, iconFileName: String?) = try await Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            if sourceURL.standardizedFileURL != destURL.standardizedFileURL {
+                try? fm.removeItem(at: destURL)
+                try fm.copyItem(at: sourceURL, to: destURL)
+            }
+            let meta = try extractMetadataFast(from: destURL, tempRoot: tempDir)
+            var savedIconName: String? = nil
+            if let iconData = meta.iconData {
+                let name = "\(fileID.uuidString).png"
+                try? iconData.write(to: iconsDir.appendingPathComponent(name), options: .atomic)
+                savedIconName = name
+            }
+            return (meta, savedIconName)
+        }.value
+
+        return await MainActor.run {
+            let item = LocalIPAItem(
+                id: fileID,
+                displayName: prepared.meta.displayName,
+                bundleIdentifier: prepared.meta.bundleIdentifier,
+                version: prepared.meta.version,
+                minOSVersion: prepared.meta.minOSVersion,
+                fileSize: prepared.meta.fileSize,
+                iconFileName: prepared.iconFileName,
+                ipaFileName: fileName,
+                importedAt: Date(),
+                isSigned: isSigned,
+                signedWithCertName: signedWithCertName,
+                injectedTweaks: injectedTweaks,
+                dylibs: prepared.meta.dylibs,
+                entitlementsSummary: nil,
+                hasWatchApp: prepared.meta.hasWatchApp,
+                pluginCount: prepared.meta.pluginCount,
+                sha256: prepared.meta.sha256
+            )
+            store.localIPAs.insert(item, at: 0)
+            store.saveIPAs()
+            return item
+        }
+    }
 
     @MainActor
     public static func importIPA(
@@ -102,65 +360,33 @@ public enum ArchiveAndDebTool {
             try fm.copyItem(at: sourceURL, to: destURL)
         }
 
-        let staging = store.tempDir.appendingPathComponent("inspect-\(fileID.uuidString)", isDirectory: true)
-        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: staging) }
-
-        try fm.unzipItem(at: destURL, to: staging)
-        let appDir = try findPayloadApp(in: staging)
-        let infoPlistURL = appDir.appendingPathComponent("Info.plist")
-
-        guard let infoData = try? Data(contentsOf: infoPlistURL),
-              let plist = try? PropertyListSerialization.propertyList(from: infoData, options: [], format: nil) as? [String: Any] else {
-            throw ArchiveError.invalidInfoPlist
-        }
-
-        let displayName = (plist["CFBundleDisplayName"] as? String)
-            ?? (plist["CFBundleName"] as? String)
-            ?? appDir.deletingPathExtension().lastPathComponent
-        let bundleID = (plist["CFBundleIdentifier"] as? String) ?? "com.unknown.app"
-        let version = (plist["CFBundleShortVersionString"] as? String)
-            ?? (plist["CFBundleVersion"] as? String)
-            ?? "1.0"
-        let minOS = plist["MinimumOSVersion"] as? String
-
-        let executableName = (plist["CFBundleExecutable"] as? String) ?? ""
-        let execURL = appDir.appendingPathComponent(executableName)
-        let dylibs: [String] = fm.fileExists(atPath: execURL.path) ? Zsign.listDylibs(appExecutable: execURL.path) : []
-
-        let hasWatch = fm.fileExists(atPath: appDir.appendingPathComponent("Watch").path)
-        let pluginsURL = appDir.appendingPathComponent("PlugIns")
-        let pluginCount = (try? fm.contentsOfDirectory(atPath: pluginsURL.path).count) ?? 0
-
+        let meta = try extractMetadataFast(from: destURL, tempRoot: store.tempDir)
         var iconFileName: String? = nil
-        if let iconData = extractBestIconData(from: appDir, infoPlist: plist) {
+        if let iconData = meta.iconData {
             let iconName = "\(fileID.uuidString).png"
             let iconOut = store.iconsDir.appendingPathComponent(iconName)
             try? iconData.write(to: iconOut, options: .atomic)
             iconFileName = iconName
         }
 
-        let fileSize = Int64((try? destURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-        let sha = sha256Hex(of: destURL)
-
         let item = LocalIPAItem(
             id: fileID,
-            displayName: displayName,
-            bundleIdentifier: bundleID,
-            version: version,
-            minOSVersion: minOS,
-            fileSize: fileSize,
+            displayName: meta.displayName,
+            bundleIdentifier: meta.bundleIdentifier,
+            version: meta.version,
+            minOSVersion: meta.minOSVersion,
+            fileSize: meta.fileSize,
             iconFileName: iconFileName,
             ipaFileName: fileName,
             importedAt: Date(),
             isSigned: isSigned,
             signedWithCertName: signedWithCertName,
             injectedTweaks: injectedTweaks,
-            dylibs: dylibs,
+            dylibs: meta.dylibs,
             entitlementsSummary: nil,
-            hasWatchApp: hasWatch,
-            pluginCount: pluginCount,
-            sha256: sha
+            hasWatchApp: meta.hasWatchApp,
+            pluginCount: meta.pluginCount,
+            sha256: meta.sha256
         )
 
         store.localIPAs.insert(item, at: 0)
@@ -173,6 +399,102 @@ public enum ArchiveAndDebTool {
         let staging = tempRoot.appendingPathComponent("deep-inspect-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: staging) }
+
+        if let archive = try? Archive(url: ipaURL, accessMode: .read) {
+            var appPrefix: String?
+            var infoEntry: Entry?
+            var plugInSizes: [String: Int64] = [:]
+            var frameworkSizes: [String: Int64] = [:]
+
+            for entry in archive {
+                let p = entry.path
+                guard p.hasPrefix("Payload/") else { continue }
+                let comps = p.split(separator: "/")
+                guard comps.count >= 2, comps[1].lowercased().hasSuffix(".app") else { continue }
+                let prefix = "Payload/\(comps[1])/"
+                if appPrefix == nil { appPrefix = prefix }
+                guard p.hasPrefix(appPrefix!) else { continue }
+
+                let rel = String(p.dropFirst(appPrefix!.count))
+                if rel == "Info.plist" {
+                    infoEntry = entry
+                } else if rel.hasPrefix("PlugIns/") {
+                    let sub = rel.dropFirst("PlugIns/".count).split(separator: "/")
+                    if let name = sub.first, name.lowercased().hasSuffix(".appex") {
+                        plugInSizes[String(name), default: 0] += Int64(entry.uncompressedSize)
+                    }
+                } else if rel.hasPrefix("Frameworks/") {
+                    let sub = rel.dropFirst("Frameworks/".count).split(separator: "/")
+                    if let name = sub.first {
+                        let lower = name.lowercased()
+                        if lower.hasSuffix(".framework") || lower.hasSuffix(".dylib") {
+                            frameworkSizes[String(name), default: 0] += Int64(entry.uncompressedSize)
+                        }
+                    }
+                }
+            }
+
+            if let appPrefix, let infoEntry {
+                var infoData = Data()
+                _ = try archive.extract(infoEntry) { infoData.append($0) }
+                guard let plist = try? PropertyListSerialization.propertyList(from: infoData, options: [], format: nil) as? [String: Any] else {
+                    throw ArchiveError.invalidInfoPlist
+                }
+
+                let appFolderName = URL(fileURLWithPath: appPrefix).deletingPathExtension().lastPathComponent
+                let displayName = nonEmpty(plist["CFBundleDisplayName"] as? String)
+                    ?? nonEmpty(plist["CFBundleName"] as? String)
+                    ?? appFolderName
+                let bundleID = nonEmpty(plist["CFBundleIdentifier"] as? String) ?? "com.unknown.app"
+                let version = nonEmpty(plist["CFBundleShortVersionString"] as? String)
+                    ?? nonEmpty(plist["CFBundleVersion"] as? String)
+                    ?? "1.0"
+                let execName = nonEmpty(plist["CFBundleExecutable"] as? String) ?? ""
+
+                var isSigned = false
+                var linkedDylibs: [String] = []
+                var archs: [String] = []
+                if !execName.isEmpty, let execEntry = archive["\(appPrefix)\(execName)"] {
+                    let execOut = staging.appendingPathComponent("inspect-exec")
+                    _ = try? archive.extract(execEntry, to: execOut)
+                    if fm.fileExists(atPath: execOut.path) {
+                        isSigned = Zsign.checkSigned(appExecutable: execOut.path)
+                        linkedDylibs = Zsign.listDylibs(appExecutable: execOut.path)
+                        archs = detectMachOArchitectures(at: execOut)
+                    }
+                }
+
+                var urlSchemes: [String] = []
+                if let urlTypes = plist["CFBundleURLTypes"] as? [[String: Any]] {
+                    for entry in urlTypes {
+                        if let schemes = entry["CFBundleURLSchemes"] as? [String] {
+                            urlSchemes.append(contentsOf: schemes)
+                        }
+                    }
+                }
+
+                let plugIns = plugInSizes.map { name, sz in
+                    BundleSubItem(name: name, relativePath: "PlugIns/\(name)", size: sz)
+                }.sorted { $0.name < $1.name }
+
+                let frameworks = frameworkSizes.map { name, sz in
+                    BundleSubItem(name: name, relativePath: "Frameworks/\(name)", size: sz)
+                }.sorted { $0.name < $1.name }
+
+                return BundleInspectionResult(
+                    executableName: execName,
+                    isSigned: isSigned,
+                    architectures: archs,
+                    linkedDylibs: linkedDylibs,
+                    plugIns: plugIns,
+                    frameworks: frameworks,
+                    urlSchemes: urlSchemes,
+                    displayName: displayName,
+                    bundleID: bundleID,
+                    version: version
+                )
+            }
+        }
 
         try fm.unzipItem(at: ipaURL, to: staging)
         let appDir = try findPayloadApp(in: staging)
@@ -333,20 +655,7 @@ public enum ArchiveAndDebTool {
 
     public static func extractBestIconData(from appDir: URL, infoPlist: [String: Any]) -> Data? {
         let fm = FileManager.default
-        var candidateNames: [String] = []
-
-        if let icons = infoPlist["CFBundleIcons"] as? [String: Any],
-           let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
-           let files = primary["CFBundleIconFiles"] as? [String] {
-            candidateNames.append(contentsOf: files.reversed())
-        }
-        if let legacy = infoPlist["CFBundleIconFiles"] as? [String] {
-            candidateNames.append(contentsOf: legacy.reversed())
-        }
-        if let single = infoPlist["CFBundleIconFile"] as? String {
-            candidateNames.append(single)
-        }
-        candidateNames.append(contentsOf: ["AppIcon60x60@3x", "AppIcon60x60@2x", "AppIcon76x76@2x~ipad", "Icon-60@3x", "Icon"])
+        let candidateNames = iconCandidatePrefixes(from: infoPlist)
 
         let allFiles = (try? fm.contentsOfDirectory(at: appDir, includingPropertiesForKeys: nil)) ?? []
         for prefix in candidateNames {
@@ -378,12 +687,16 @@ public enum ArchiveAndDebTool {
             throw ArchiveError.invalidInfoPlist
         }
 
-        let origName = (plist["CFBundleDisplayName"] as? String) ?? (plist["CFBundleName"] as? String) ?? appDir.deletingPathExtension().lastPathComponent
-        let origBundleID = (plist["CFBundleIdentifier"] as? String) ?? "com.tsign.app"
-        let origVersion = (plist["CFBundleShortVersionString"] as? String) ?? "1.0"
+        let origName = nonEmpty(plist["CFBundleDisplayName"] as? String)
+            ?? nonEmpty(plist["CFBundleName"] as? String)
+            ?? appDir.deletingPathExtension().lastPathComponent
+        let origBundleID = nonEmpty(plist["CFBundleIdentifier"] as? String) ?? "com.tsign.app"
+        let origVersion = nonEmpty(plist["CFBundleShortVersionString"] as? String)
+            ?? nonEmpty(plist["CFBundleVersion"] as? String)
+            ?? "1.0"
 
-        let targetName = options.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? origName : options.displayName
-        var targetBundleID = options.bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? origBundleID : options.bundleIdentifier
+        let targetName = options.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? origName : options.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        var targetBundleID = options.bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? origBundleID : options.bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if options.ppqProtection {
             let cleanSuffix = options.ppqSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -398,12 +711,27 @@ public enum ArchiveAndDebTool {
             }
         }
 
-        let targetVersion = options.version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? origVersion : options.version
+        let trimmedVersion = options.version.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetVersion = trimmedVersion.isEmpty ? origVersion : trimmedVersion
+
+        // CRITICAL: Sync nested PlugIns/*.appex and Watch/*.app bundle IDs whenever the main Bundle ID changes
+        // so iOS installd never rejects the bundle due to mismatched extension identifier prefixes.
+        if targetBundleID != origBundleID {
+            rewriteNestedPluginBundleIDs(in: appDir, oldBundleID: origBundleID, newBundleID: targetBundleID)
+        }
+
+        // Sync localized *.lproj/InfoPlist.strings so renamed/cloned apps display the new name on Home Screen.
+        if options.updateLocalizedDisplayNames && targetName != origName {
+            patchLocalizedDisplayNames(in: appDir, newName: targetName)
+        }
 
         plist["CFBundleDisplayName"] = targetName
         plist["CFBundleName"] = targetName
         plist["CFBundleIdentifier"] = targetBundleID
         plist["CFBundleShortVersionString"] = targetVersion
+        if !trimmedVersion.isEmpty {
+            plist["CFBundleVersion"] = targetVersion
+        }
 
         if options.removeMinimumOSVersion {
             plist.removeValue(forKey: "MinimumOSVersion")
@@ -430,7 +758,12 @@ public enum ArchiveAndDebTool {
         if options.disableMinFrameDuration {
             plist["CADisableMinimumFrameDurationOnPhone"] = true
         }
-        if options.liquidGlassCompat {
+        if options.enableGameMode {
+            plist["GCSupportsGameMode"] = true
+        }
+        if options.forceEnableLiquidGlass {
+            plist["UIDesignRequiresCompatibility"] = false
+        } else if options.liquidGlassCompat {
             plist["UIDesignRequiresCompatibility"] = true
         }
         if options.allowArbitraryLoads {
@@ -446,21 +779,25 @@ public enum ArchiveAndDebTool {
             plist["UIUserInterfaceStyle"] = "Dark"
         }
 
-        // URL Schemes injection/override
-        let cleanSchemes = options.customURLSchemes
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        if !cleanSchemes.isEmpty {
-            var existingTypes = (plist["CFBundleURLTypes"] as? [[String: Any]]) ?? []
-            if existingTypes.isEmpty {
-                existingTypes = [[
-                    "CFBundleURLName": targetBundleID,
-                    "CFBundleURLSchemes": cleanSchemes
-                ]]
-            } else {
-                existingTypes[0]["CFBundleURLSchemes"] = cleanSchemes
+        // URL Schemes removal / override
+        if options.removeURLSchemes {
+            plist.removeValue(forKey: "CFBundleURLTypes")
+        } else {
+            let cleanSchemes = options.customURLSchemes
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if !cleanSchemes.isEmpty {
+                var existingTypes = (plist["CFBundleURLTypes"] as? [[String: Any]]) ?? []
+                if existingTypes.isEmpty {
+                    existingTypes = [[
+                        "CFBundleURLName": targetBundleID,
+                        "CFBundleURLSchemes": cleanSchemes
+                    ]]
+                } else {
+                    existingTypes[0]["CFBundleURLSchemes"] = cleanSchemes
+                }
+                plist["CFBundleURLTypes"] = existingTypes
             }
-            plist["CFBundleURLTypes"] = existingTypes
         }
 
         // Interactive Custom Info.plist Entries
@@ -477,7 +814,7 @@ public enum ArchiveAndDebTool {
             }
         }
 
-        // Custom Icon & Clone Badge Injection
+        // Custom Icon & Clone Badge Injection (proper @2x / @3x / ~ipad specs)
         let baseIconImage: UIImage? = {
             if let customData = options.customIconData, let img = UIImage(data: customData) {
                 return img
@@ -497,26 +834,57 @@ public enum ArchiveAndDebTool {
             } else {
                 finalImage = iconImage
             }
-            let iconFile = "TSignCustomIcon.png"
-            if let png = renderSquarePNG(image: finalImage, size: CGSize(width: 180, height: 180)) {
-                try png.write(to: appDir.appendingPathComponent(iconFile), options: .atomic)
+            let specs: [(name: String, side: CGFloat)] = [
+                ("TSignIcon60x60@2x.png", 120),
+                ("TSignIcon60x60@3x.png", 180),
+                ("TSignIcon76x76@2x~ipad.png", 152)
+            ]
+            var wroteAny = false
+            for spec in specs {
+                if let png = renderSquarePNG(image: finalImage, size: CGSize(width: spec.side, height: spec.side)) {
+                    try png.write(to: appDir.appendingPathComponent(spec.name), options: .atomic)
+                    wroteAny = true
+                }
+            }
+            if wroteAny {
+                // Omit CFBundleIconName when injecting loose PNG icons so SpringBoard uses CFBundleIconFiles
+                // instead of looking for a non-existent icon set inside Assets.car (which causes blank white icons).
                 plist["CFBundleIcons"] = [
                     "CFBundlePrimaryIcon": [
-                        "CFBundleIconFiles": [iconFile],
+                        "CFBundleIconFiles": ["TSignIcon60x60"],
                         "UIPrerenderedIcon": false
                     ]
                 ]
-                plist["CFBundleIconFiles"] = [iconFile]
+                plist["CFBundleIcons~ipad"] = [
+                    "CFBundlePrimaryIcon": [
+                        "CFBundleIconFiles": ["TSignIcon60x60", "TSignIcon76x76"],
+                        "UIPrerenderedIcon": false
+                    ]
+                ]
+                plist["CFBundleIconFiles"] = ["TSignIcon60x60@2x.png", "TSignIcon60x60@3x.png"]
+                plist.removeValue(forKey: "CFBundleIconName")
             }
         }
 
         if options.removeWatchApp {
             try? fm.removeItem(at: appDir.appendingPathComponent("Watch"))
+            try? fm.removeItem(at: appDir.appendingPathComponent("WatchKit"))
             try? fm.removeItem(at: appDir.appendingPathComponent("com.apple.WatchPlaceholder"))
+        } else {
+            // Remove broken Watch .app stubs missing Info.plist (prevents installd validation errors)
+            let watchDir = appDir.appendingPathComponent("Watch")
+            if let watchItems = try? fm.contentsOfDirectory(at: watchDir, includingPropertiesForKeys: nil) {
+                for wApp in watchItems where wApp.pathExtension.lowercased() == "app" {
+                    if !fm.fileExists(atPath: wApp.appendingPathComponent("Info.plist").path) {
+                        try? fm.removeItem(at: wApp)
+                    }
+                }
+            }
         }
 
         if options.removePlugIns {
             try? fm.removeItem(at: appDir.appendingPathComponent("PlugIns"))
+            try? fm.removeItem(at: appDir.appendingPathComponent("Extensions"))
         } else if !options.removedPlugInNames.isEmpty {
             let pluginsDir = appDir.appendingPathComponent("PlugIns")
             for name in options.removedPlugInNames {
@@ -527,6 +895,123 @@ public enum ArchiveAndDebTool {
         let updatedData = try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
         try updatedData.write(to: infoURL, options: .atomic)
         return (targetName, targetBundleID, targetVersion)
+    }
+
+    /// Replaces `oldBundleID` only when it matches the entire identifier or a dot-delimited prefix
+    /// (preventing accidental substring corruption like `com.app` matching `com.apple.widget`).
+    private static func replaceBundleIDPrefix(in value: String, oldBundleID: String, newBundleID: String) -> String {
+        if value == oldBundleID {
+            return newBundleID
+        }
+        if value.hasPrefix(oldBundleID + ".") {
+            return newBundleID + String(value.dropFirst(oldBundleID.count))
+        }
+        return value
+    }
+
+    private static func replaceGroupBundleID(in value: String, oldBundleID: String, newBundleID: String) -> String {
+        if value == "group.\(oldBundleID)" {
+            return "group.\(newBundleID)"
+        }
+        if value.hasPrefix("group.\(oldBundleID).") {
+            return "group.\(newBundleID)" + String(value.dropFirst(("group." + oldBundleID).count))
+        }
+        return replaceBundleIDPrefix(in: value, oldBundleID: oldBundleID, newBundleID: newBundleID)
+    }
+
+    /// Rewrites nested `.appex` and `.app` Info.plist bundle identifiers when main bundle ID changes.
+    public static func rewriteNestedPluginBundleIDs(in appDir: URL, oldBundleID: String, newBundleID: String) {
+        guard !oldBundleID.isEmpty, oldBundleID != newBundleID else { return }
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(at: appDir, includingPropertiesForKeys: nil) else { return }
+
+        for case let url as URL in enumerator {
+            let ext = url.pathExtension.lowercased()
+            guard ext == "appex" || ext == "app" else { continue }
+            let infoURL = url.appendingPathComponent("Info.plist")
+            guard let data = try? Data(contentsOf: infoURL),
+                  var dict = try? PropertyListSerialization.propertyList(from: data, options: [.mutableContainersAndLeaves], format: nil) as? [String: Any] else {
+                continue
+            }
+
+            var changed = false
+            if let oldVal = dict["CFBundleIdentifier"] as? String {
+                let updated = replaceBundleIDPrefix(in: oldVal, oldBundleID: oldBundleID, newBundleID: newBundleID)
+                if updated != oldVal {
+                    dict["CFBundleIdentifier"] = updated
+                    changed = true
+                }
+            }
+            if let oldVal = dict["WKCompanionAppBundleIdentifier"] as? String {
+                let updated = replaceBundleIDPrefix(in: oldVal, oldBundleID: oldBundleID, newBundleID: newBundleID)
+                if updated != oldVal {
+                    dict["WKCompanionAppBundleIdentifier"] = updated
+                    changed = true
+                }
+            }
+            if var extDict = dict["NSExtension"] as? [String: Any] {
+                var extChanged = false
+                if var attrs = extDict["NSExtensionAttributes"] as? [String: Any],
+                   let oldVal = attrs["WKAppBundleIdentifier"] as? String {
+                    let updated = replaceBundleIDPrefix(in: oldVal, oldBundleID: oldBundleID, newBundleID: newBundleID)
+                    if updated != oldVal {
+                        attrs["WKAppBundleIdentifier"] = updated
+                        extDict["NSExtensionAttributes"] = attrs
+                        extChanged = true
+                    }
+                }
+                if let oldVal = extDict["NSExtensionFileProviderDocumentGroup"] as? String {
+                    let updated = replaceGroupBundleID(in: oldVal, oldBundleID: oldBundleID, newBundleID: newBundleID)
+                    if updated != oldVal {
+                        extDict["NSExtensionFileProviderDocumentGroup"] = updated
+                        extChanged = true
+                    }
+                }
+                if extChanged {
+                    dict["NSExtension"] = extDict
+                    changed = true
+                }
+            }
+
+            if changed, let out = try? PropertyListSerialization.data(fromPropertyList: dict, format: .binary, options: 0) {
+                try? out.write(to: infoURL, options: .atomic)
+            }
+        }
+    }
+
+    /// Updates `CFBundleDisplayName` and `CFBundleName` across all `*.lproj/InfoPlist.strings`.
+    public static func patchLocalizedDisplayNames(in appDir: URL, newName: String) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(at: appDir, includingPropertiesForKeys: nil) else { return }
+        for entry in entries where entry.pathExtension.lowercased() == "lproj" {
+            let stringsURL = entry.appendingPathComponent("InfoPlist.strings")
+            guard fm.fileExists(atPath: stringsURL.path),
+                  let dict = NSMutableDictionary(contentsOf: stringsURL) else { continue }
+            dict["CFBundleDisplayName"] = newName
+            if dict["CFBundleName"] != nil {
+                dict["CFBundleName"] = newName
+            }
+            dict.write(to: stringsURL, atomically: true)
+        }
+    }
+
+    /// Strips stale `_CodeSignature` folders (recursively across app, frameworks, and plugins) and legacy signing artifacts before re-signing.
+    public static func cleanExistingSignatures(in appDir: URL) {
+        let fm = FileManager.default
+        for artifact in ["_CodeSignature", "embedded.mobileprovision", "com.apple.WatchPlaceholder", "SignedByEsign"] {
+            try? fm.removeItem(at: appDir.appendingPathComponent(artifact))
+        }
+        guard let enumerator = fm.enumerator(at: appDir, includingPropertiesForKeys: nil) else { return }
+        var toDelete: [URL] = []
+        for case let url as URL in enumerator {
+            if url.lastPathComponent == "_CodeSignature" || url.lastPathComponent == "embedded.mobileprovision" {
+                toDelete.append(url)
+                enumerator.skipDescendants()
+            }
+        }
+        for target in toDelete {
+            try? fm.removeItem(at: target)
+        }
     }
 
     public static func renderBadgedIcon(baseImage: UIImage, badgeText: String) -> UIImage {
@@ -743,11 +1228,26 @@ public enum ArchiveAndDebTool {
         return output
     }
 
+    private static func parsePAXPath(from data: Data) -> String? {
+        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        for line in text.split(separator: "\n") {
+            guard let spaceIdx = line.firstIndex(of: " ") else { continue }
+            let kv = line[line.index(after: spaceIdx)...]
+            if kv.hasPrefix("path=") {
+                let val = String(kv.dropFirst(5)).trimmingCharacters(in: CharacterSet(charactersIn: "\0\r\n"))
+                if !val.isEmpty { return val }
+            }
+        }
+        return nil
+    }
+
     private static func extractDylibsAndFrameworksFromTar(_ tar: Data, into outputDir: URL) throws -> [URL] {
         let fm = FileManager.default
         try fm.createDirectory(at: outputDir, withIntermediateDirectories: true)
+        let canonicalOutputRoot = outputDir.standardizedFileURL.path
         var extracted: [URL] = []
         var offset = 0
+        var nextLongPathOverride: String? = nil
 
         while offset + 512 <= tar.count {
             let block = tar[offset..<(offset + 512)]
@@ -757,7 +1257,7 @@ public enum ArchiveAndDebTool {
                 .trimmingCharacters(in: CharacterSet(charactersIn: "\0 ")) ?? ""
             let rawPrefix = String(data: block[(offset + 345)..<(offset + 500)], encoding: .utf8)?
                 .trimmingCharacters(in: CharacterSet(charactersIn: "\0 ")) ?? ""
-            let fullPath = rawPrefix.isEmpty ? rawName : "\(rawPrefix)/\(rawName)"
+            let defaultPath = rawPrefix.isEmpty ? rawName : "\(rawPrefix)/\(rawName)"
 
             let sizeStr = String(data: block[(offset + 124)..<(offset + 136)], encoding: .ascii)?
                 .trimmingCharacters(in: CharacterSet(charactersIn: "\0 ")) ?? "0"
@@ -766,26 +1266,71 @@ public enum ArchiveAndDebTool {
             let contentStart = offset + 512
             let contentEnd = min(tar.count, contentStart + size)
 
+            // Handle GNU LongLink ('L') and POSIX PAX extended header ('x') for paths > 100 bytes
+            if typeFlag == 0x4C { // 'L' GNU long filename
+                let rawLong = String(data: tar[contentStart..<contentEnd], encoding: .utf8)?
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "\0\r\n"))
+                nextLongPathOverride = (rawLong?.isEmpty == false) ? rawLong : nil
+                let paddedSize = ((size + 511) / 512) * 512
+                offset = contentStart + paddedSize
+                continue
+            } else if typeFlag == 0x78 { // 'x' PAX extended header
+                if let paxPath = parsePAXPath(from: Data(tar[contentStart..<contentEnd])) {
+                    nextLongPathOverride = paxPath
+                }
+                let paddedSize = ((size + 511) / 512) * 512
+                offset = contentStart + paddedSize
+                continue
+            }
+
+            let fullPath = nextLongPathOverride ?? defaultPath
+            nextLongPathOverride = nil
+
             if (typeFlag == 0x30 || typeFlag == 0) && size > 0 {
+                // Reject path traversal components
+                let rawComps = fullPath.split(separator: "/").map(String.init)
+                if rawComps.contains("..") {
+                    let paddedSize = ((size + 511) / 512) * 512
+                    offset = contentStart + paddedSize
+                    continue
+                }
                 let lower = fullPath.lowercased()
-                if lower.hasSuffix(".dylib") || lower.contains(".framework/") {
+                if lower.hasSuffix(".dylib") || lower.contains(".framework/") || lower.contains(".bundle/") {
                     let fileName = URL(fileURLWithPath: fullPath).lastPathComponent
                     if lower.contains(".framework/") {
-                        let comps = fullPath.split(separator: "/")
-                        if let fwIdx = comps.firstIndex(where: { $0.lowercased().hasSuffix(".framework") }) {
-                            let rel = comps[fwIdx...].joined(separator: "/")
-                            let target = outputDir.appendingPathComponent(rel)
-                            try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-                            try Data(tar[contentStart..<contentEnd]).write(to: target, options: .atomic)
-                            let fwRoot = outputDir.appendingPathComponent(String(comps[fwIdx]))
-                            if !extracted.contains(fwRoot) {
-                                extracted.append(fwRoot)
+                        if let fwIdx = rawComps.firstIndex(where: { $0.lowercased().hasSuffix(".framework") }) {
+                            let rel = rawComps[fwIdx...].joined(separator: "/")
+                            let target = outputDir.appendingPathComponent(rel).standardizedFileURL
+                            if target.path.hasPrefix(canonicalOutputRoot + "/") {
+                                try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                                try Data(tar[contentStart..<contentEnd]).write(to: target, options: .atomic)
+                                let fwRoot = outputDir.appendingPathComponent(rawComps[fwIdx])
+                                if !extracted.contains(fwRoot) {
+                                    extracted.append(fwRoot)
+                                }
                             }
                         }
-                    } else {
-                        let target = outputDir.appendingPathComponent(fileName)
-                        try Data(tar[contentStart..<contentEnd]).write(to: target, options: .atomic)
-                        extracted.append(target)
+                    } else if lower.contains(".bundle/") {
+                        if let bIdx = rawComps.firstIndex(where: { $0.lowercased().hasSuffix(".bundle") }) {
+                            let rel = rawComps[bIdx...].joined(separator: "/")
+                            let target = outputDir.appendingPathComponent(rel).standardizedFileURL
+                            if target.path.hasPrefix(canonicalOutputRoot + "/") {
+                                try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                                try Data(tar[contentStart..<contentEnd]).write(to: target, options: .atomic)
+                                let bRoot = outputDir.appendingPathComponent(rawComps[bIdx])
+                                if !extracted.contains(bRoot) {
+                                    extracted.append(bRoot)
+                                }
+                            }
+                        }
+                    } else if !fileName.isEmpty && fileName != "." && fileName != ".." {
+                        let target = outputDir.appendingPathComponent(fileName).standardizedFileURL
+                        if target.path.hasPrefix(canonicalOutputRoot + "/") {
+                            try Data(tar[contentStart..<contentEnd]).write(to: target, options: .atomic)
+                            if !extracted.contains(target) {
+                                extracted.append(target)
+                            }
+                        }
                     }
                 }
             }

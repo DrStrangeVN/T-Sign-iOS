@@ -61,11 +61,7 @@ public struct AppUpdateBanner: View {
             .buttonStyle(.plain)
         }
         .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(palette.card)
-                .shadow(color: palette.cardShadow, radius: palette.isDark ? 0 : 10, x: 0, y: 3)
-        )
+        .tAppBorderlessCard(palette: palette, cornerRadius: 16)
     }
 }
 
@@ -77,7 +73,9 @@ public struct AppUpdateSheet: View {
 
     @State private var selectedCertID: UUID?
     @State private var useAdHoc: Bool = false
+    @State private var strategy: SelfUpdateStrategy = .inPlaceOTA
     @State private var shareFileURL: URL?
+    @State private var safariInstallURL: URL?
 
     public init() {}
 
@@ -88,6 +86,7 @@ public struct AppUpdateSheet: View {
                     if let update = updater.availableUpdate {
                         headerCard(update)
                         releaseNotesCard(update)
+                        strategyCard
                         signingTargetCard
                         actionSection(update)
                     } else {
@@ -102,21 +101,39 @@ public struct AppUpdateSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(L10n.t("Đóng", "Close", lang: store.language)) { dismiss() }
-                        .foregroundStyle(palette.accent)
+                    Button(L10n.t("Đóng", "Close", lang: store.language)) {
+                        LocalOTAServer.shared.stopIfNotStreaming()
+                        dismiss()
+                    }
+                    .foregroundStyle(palette.accent)
                 }
             }
             .onAppear {
                 selectedCertID = store.selectedCertificateID ?? store.certificates.first?.id
                 useAdHoc = store.certificates.isEmpty
-            }
-            .sheet(isPresented: Binding(
-                get: { shareFileURL != nil },
-                set: { if !$0 { shareFileURL = nil } }
-            )) {
-                if let url = shareFileURL {
-                    ActivityShareSheet(items: [url])
+                if store.certificates.isEmpty {
+                    strategy = .exportIPA
                 }
+            }
+            .onDisappear {
+                LocalOTAServer.shared.stopIfNotStreaming()
+            }
+            .onChange(of: strategy) { _, _ in
+                if !updater.updateStage.isBusy && updater.updateStage != .idle {
+                    updater.resetStage()
+                }
+            }
+            .sheet(item: Binding(
+                get: { shareFileURL.map { ShareFileWrapper(url: $0) } },
+                set: { if $0 == nil { shareFileURL = nil } }
+            )) { wrapper in
+                ActivityShareSheet(items: [wrapper.url])
+            }
+            .sheet(item: Binding(
+                get: { safariInstallURL.map { ShareFileWrapper(url: $0) } },
+                set: { if $0 == nil { safariInstallURL = nil } }
+            )) { wrapper in
+                SafariSheetView(url: wrapper.url).ignoresSafeArea()
             }
         }
     }
@@ -147,19 +164,21 @@ public struct AppUpdateSheet: View {
 
                     if update.fileSize != nil {
                         Text(update.formattedSize)
-                            .font(.caption.monospaced())
+                            .font(.caption.monospacedDigit())
                             .foregroundStyle(palette.secondaryText)
+                    }
+
+                    if update.sha256 != nil {
+                        Label("SHA-256", systemImage: "checkmark.shield.fill")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.success)
                     }
                 }
             }
             Spacer()
         }
         .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(palette.card)
-                .shadow(color: palette.cardShadow, radius: palette.isDark ? 0 : 10, x: 0, y: 3)
-        )
+        .tAppBorderlessCard(palette: palette, cornerRadius: 16)
     }
 
     private func releaseNotesCard(_ update: AppReleaseUpdate) -> some View {
@@ -169,7 +188,7 @@ public struct AppUpdateSheet: View {
                 .foregroundStyle(palette.primaryText)
 
             Text(update.releaseNotes.isEmpty
-                 ? L10n.t("Cải thiện hiệu năng, tính năng ký IPA và sửa lỗi hệ thống.", "Performance, signing engine & stability improvements.", lang: store.language)
+                 ? L10n.t("Cải thiện hiệu năng, động cơ ký IPA, sửa lỗi cài OTA và nâng cấp giao diện.", "Performance, signing engine, OTA installer & UI improvements.", lang: store.language)
                  : update.releaseNotes)
                 .font(.footnote)
                 .foregroundStyle(palette.secondaryText)
@@ -177,11 +196,43 @@ public struct AppUpdateSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(palette.card)
-                .shadow(color: palette.cardShadow, radius: palette.isDark ? 0 : 10, x: 0, y: 3)
-        )
+        .tAppBorderlessCard(palette: palette, cornerRadius: 16)
+    }
+
+    private var strategyCard: some View {
+        TAppIOSGroupedSection(
+            title: L10n.t("Phương thức nâng cấp", "Upgrade Strategy", lang: store.language),
+            subtitle: L10n.t(
+                "Nếu đổi sang chứng chỉ khác Team ID, chọn 'Cài song song' hoặc 'Chia sẻ IPA' để không bị iOS báo xung đột chữ ký.",
+                "If your current certificate uses a different Team ID than the installed T-Sign, choose Side-by-Side or Export IPA.",
+                lang: store.language
+            ),
+            palette: palette
+        ) {
+            VStack(spacing: 0) {
+                ForEach(Array(SelfUpdateStrategy.allCases.enumerated()), id: \.element.rawValue) { idx, item in
+                    Button {
+                        strategy = item
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: strategy == item ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(strategy == item ? palette.accent : palette.secondaryText)
+                            Text(item.label(store.language))
+                                .font(.system(size: 14.5, weight: strategy == item ? .semibold : .regular))
+                                .foregroundStyle(palette.primaryText)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if idx < SelfUpdateStrategy.allCases.count - 1 {
+                        Rectangle().fill(palette.divider).frame(height: 0.5).padding(.leading, 40)
+                    }
+                }
+            }
+        }
     }
 
     private var signingTargetCard: some View {
@@ -190,13 +241,13 @@ public struct AppUpdateSheet: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(palette.primaryText)
 
-            Toggle(L10n.t("Ký Ad-Hoc (TrollStore / thiết bị không cần chứng chỉ)", "Ad-Hoc Sign (TrollStore / no-cert)", lang: store.language), isOn: $useAdHoc)
+            Toggle(L10n.t("Ký Ad-Hoc (TrollStore / không cần chứng chỉ)", "Ad-Hoc Sign (TrollStore / no-cert)", lang: store.language), isOn: $useAdHoc)
                 .font(.subheadline)
                 .tint(palette.accent)
 
             if !useAdHoc {
                 if store.certificates.isEmpty {
-                    Text(L10n.t("Chưa có chứng chỉ .p12 trong kho — hãy nhập chứng chỉ trước hoặc bật Ad-Hoc / Chia sẻ file IPA.", "No .p12 certificate imported — import one first or use Ad-Hoc.", lang: store.language))
+                    Text(L10n.t("Chưa có chứng chỉ .p12 trong kho — hãy nhập chứng chỉ trước hoặc chọn Chia sẻ IPA.", "No .p12 certificate imported — import one first or choose Export IPA.", lang: store.language))
                         .font(.caption)
                         .foregroundStyle(palette.warning)
                 } else {
@@ -209,13 +260,18 @@ public struct AppUpdateSheet: View {
                     .tint(palette.accent)
                 }
             }
+            if strategy != .exportIPA && (useAdHoc || store.certificates.isEmpty) {
+                Text(L10n.t(
+                    "Lưu ý: Cài đè / song song qua OTA trên iOS gốc yêu cầu chứng chỉ phân phối (.p12). Bản Ad-Hoc chỉ cài được bằng TrollStore hoặc máy đã Jailbreak (nên chọn 'Tải & Chia sẻ IPA').",
+                    "Note: OTA install on stock iOS requires a signing certificate (.p12). Ad-Hoc builds require TrollStore/Jailbreak — use 'Download & Share IPA' instead.",
+                    lang: store.language
+                ))
+                .font(.caption)
+                .foregroundStyle(palette.warning)
+            }
         }
         .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(palette.card)
-                .shadow(color: palette.cardShadow, radius: palette.isDark ? 0 : 10, x: 0, y: 3)
-        )
+        .tAppBorderlessCard(palette: palette, cornerRadius: 16)
     }
 
     @ViewBuilder
@@ -224,41 +280,65 @@ public struct AppUpdateSheet: View {
 
         VStack(spacing: 12) {
             switch updater.updateStage {
-            case .downloading(let progress):
+            case .downloading(let progress, let speed):
+                let speedText = speed > 0
+                    ? " · \(ByteCountFormatter.string(fromByteCount: Int64(speed), countStyle: .file))/s"
+                    : ""
                 progressCard(
-                    title: L10n.t("Đang tải T-Sign \(update.tagName)...", "Downloading T-Sign \(update.tagName)...", lang: store.language),
+                    title: L10n.t("Đang tải T-Sign \(update.tagName)\(speedText)", "Downloading T-Sign \(update.tagName)\(speedText)", lang: store.language),
                     progress: progress
+                )
+            case .verifying:
+                progressCard(
+                    title: L10n.t("Đang xác thực toàn vẹn SHA-256...", "Verifying SHA-256 checksum...", lang: store.language),
+                    progress: nil
                 )
             case .signing(let msg):
                 progressCard(title: msg, progress: nil)
             case .hostingOTA:
                 progressCard(
-                    title: L10n.t("Đang mở máy chủ HTTPS OTA nội bộ...", "Starting Local HTTPS OTA Server...", lang: store.language),
+                    title: L10n.t("Đang mở máy chủ OTA cục bộ...", "Starting Local OTA Server...", lang: store.language),
                     progress: nil
                 )
-            case .readyToInstall(let itmsURL, let signedIPAURL):
+            case .readyToInstall(let itmsURL, let installPageURL, let signedIPAURL):
                 VStack(spacing: 10) {
-                    Button {
-                        UIApplication.shared.open(itmsURL)
-                    } label: {
-                        Label(L10n.t("Mở hộp thoại cài đặt OTA", "Open iOS OTA Install Prompt", lang: store.language), systemImage: "arrow.down.app.fill")
-                            .font(.headline)
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.accent))
+                    if let itmsURL {
+                        Button {
+                            UIApplication.shared.open(itmsURL)
+                        } label: {
+                            Label(L10n.t("Mở hộp thoại cài đặt OTA", "Open iOS OTA Install Prompt", lang: store.language), systemImage: "arrow.down.app.fill")
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 14)
+                                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.accent))
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+
+                    if let installPageURL {
+                        Button {
+                            safariInstallURL = installPageURL
+                        } label: {
+                            Label(L10n.t("Cài qua Safari nội bộ (Khuyên dùng)", "Install via In-App Safari", lang: store.language), systemImage: "safari.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(palette.accent)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.editPillBg))
+                        }
+                        .buttonStyle(.plain)
+                    }
 
                     Button {
                         shareFileURL = signedIPAURL
                     } label: {
-                        Label(L10n.t("Chia sẻ IPA đã ký (TrollStore / AirDrop)", "Share Signed IPA (TrollStore)", lang: store.language), systemImage: "square.and.arrow.up")
+                        Label(L10n.t("Chia sẻ IPA (TrollStore / AirDrop / Files)", "Share IPA (TrollStore / Files)", lang: store.language), systemImage: "square.and.arrow.up")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(palette.primaryText)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
-                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.card))
+                            .tAppBorderlessCard(palette: palette, cornerRadius: 14)
                     }
                     .buttonStyle(.plain)
                 }
@@ -295,16 +375,22 @@ public struct AppUpdateSheet: View {
                     update: update,
                     certificate: cert,
                     adhoc: useAdHoc,
+                    strategy: strategy,
                     store: store
                 )
             }
         } label: {
-            Label(L10n.t("Tải & Cập nhật qua OTA ngay", "Download & Update via OTA Now", lang: store.language), systemImage: "bolt.horizontal.circle.fill")
-                .font(.headline)
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 15)
-                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(palette.accent))
+            Label(
+                strategy == .exportIPA
+                    ? L10n.t("Tải & Chuẩn bị file IPA", "Download & Prepare IPA", lang: store.language)
+                    : L10n.t("Tải & Cập nhật qua OTA ngay", "Download & Update via OTA Now", lang: store.language),
+                systemImage: "bolt.horizontal.circle.fill"
+            )
+            .font(.headline)
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 15)
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(palette.accent))
         }
         .buttonStyle(.plain)
     }
@@ -318,7 +404,7 @@ public struct AppUpdateSheet: View {
                 Spacer()
                 if let progress {
                     Text("\(Int(progress * 100))%")
-                        .font(.caption.monospaced().weight(.semibold))
+                        .font(.caption.monospacedDigit().weight(.semibold))
                         .foregroundStyle(palette.accent)
                 }
             }
@@ -331,11 +417,7 @@ public struct AppUpdateSheet: View {
             }
         }
         .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(palette.card)
-                .shadow(color: palette.cardShadow, radius: palette.isDark ? 0 : 10, x: 0, y: 3)
-        )
+        .tAppBorderlessCard(palette: palette, cornerRadius: 16)
     }
 
     private var upToDateCard: some View {
@@ -360,10 +442,6 @@ public struct AppUpdateSheet: View {
         }
         .frame(maxWidth: .infinity)
         .padding(28)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(palette.card)
-                .shadow(color: palette.cardShadow, radius: palette.isDark ? 0 : 10, x: 0, y: 3)
-        )
+        .tAppBorderlessCard(palette: palette, cornerRadius: 16)
     }
 }
