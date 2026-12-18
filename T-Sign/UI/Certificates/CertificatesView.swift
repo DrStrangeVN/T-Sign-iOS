@@ -18,6 +18,7 @@ struct CertificatesView: View {
     @State private var importSheetPayload: ImportSheetPayload?
     @State private var pickerRequest: DocumentPickerSheetRequest?
     @State private var showUDIDHelp: Bool = false
+    @State private var showAntiRevokeDNS: Bool = false
     @State private var detailCert: CertificateRecord?
     @State private var isCheckingAll: Bool = false
     @State private var isImportingCertPack: Bool = false
@@ -29,15 +30,32 @@ struct CertificatesView: View {
             ZStack {
                 palette.canvas.ignoresSafeArea()
 
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if let active = store.activeCertificate {
+                List {
+                    if let active = store.activeCertificate {
+                        Section {
                             activeWalletCard(active)
                         }
+                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    }
 
+                    Section {
                         quickImportStrip
+                    }
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
 
-                        if isImportingCertPack {
+                    Section {
+                        antiRevokeDNSCard
+                    }
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+
+                    if isImportingCertPack {
+                        Section {
                             HStack(spacing: 10) {
                                 ProgressView().tint(palette.accent)
                                 Text(L10n.t("Đang giải nén & xác thực gói chứng chỉ...", "Extracting & verifying certificate pack...", lang: store.language))
@@ -49,41 +67,80 @@ struct CertificatesView: View {
                             .padding(.vertical, 10)
                             .tAppBorderlessCard(palette: palette, cornerRadius: 14)
                         }
+                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    }
 
-                        if store.certificates.isEmpty {
+                    if store.certificates.isEmpty {
+                        Section {
                             emptyCard
-                        } else {
-                            TAppIOSGroupedSection(
-                                title: L10n.t("Danh sách chứng chỉ (\(store.certificates.count))", "Imported Certificates (\(store.certificates.count))", lang: store.language),
-                                palette: palette
-                            ) {
-                                VStack(spacing: 0) {
-                                    ForEach(Array(store.certificates.enumerated()), id: \.element.id) { idx, cert in
-                                        CertificateRow(
-                                            cert: cert,
-                                            isSelected: store.selectedCertificateID == cert.id,
-                                            language: store.language,
-                                            showDivider: idx < store.certificates.count - 1,
-                                            onSelect: {
-                                                store.selectedCertificateID = cert.id
-                                                store.saveCertificates()
-                                            },
-                                            onCheckOCSP: {
-                                                Task { await signer.checkOCSP(for: cert, store: store) }
-                                            },
-                                            onDetail: { detailCert = cert },
-                                            onExport: { exportCertPack(cert) },
-                                            onDelete: { store.deleteCertificate(cert) }
-                                        )
+                        }
+                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    } else {
+                        Section {
+                            ForEach(store.certificates) { cert in
+                                CertificateRow(
+                                    cert: cert,
+                                    isSelected: store.selectedCertificateID == cert.id,
+                                    language: store.language,
+                                    showDivider: false,
+                                    onSelect: {
+                                        TSignHaptics.selection()
+                                        store.selectedCertificateID = cert.id
+                                        store.saveCertificates()
+                                    },
+                                    onCheckOCSP: {
+                                        TSignHaptics.light()
+                                        Task { await signer.checkOCSP(for: cert, store: store) }
+                                    },
+                                    onDetail: { detailCert = cert },
+                                    onExport: { exportCertPack(cert) },
+                                    onDelete: {
+                                        TSignHaptics.warning()
+                                        store.deleteCertificate(cert)
                                     }
+                                )
+                                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                                .listRowBackground(palette.card)
+                                .listRowSeparatorTint(palette.divider)
+                                .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                                    Button {
+                                        TSignHaptics.light()
+                                        Task { await signer.checkOCSP(for: cert, store: store) }
+                                    } label: {
+                                        Label("OCSP", systemImage: "checkmark.shield.fill")
+                                    }
+                                    .tint(palette.accent)
+                                }
+                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                    Button(role: .destructive) {
+                                        TSignHaptics.warning()
+                                        store.deleteCertificate(cert)
+                                    } label: {
+                                        Label(L10n.t("Xoá", "Delete", lang: store.language), systemImage: "trash")
+                                    }
+                                    Button {
+                                        exportCertPack(cert)
+                                    } label: {
+                                        Label(L10n.t("Xuất", "Export", lang: store.language), systemImage: "square.and.arrow.up")
+                                    }
+                                    .tint(Color(tAppHex: 0x0EA5E9))
                                 }
                             }
+                        } header: {
+                            Text(L10n.t("Danh sách chứng chỉ (\(store.certificates.count))", "Imported Certificates (\(store.certificates.count))", lang: store.language))
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(palette.secondaryText)
+                                .textCase(nil)
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 6)
-                    .padding(.bottom, 32)
                 }
+                .listStyle(.insetGrouped)
+                .listSectionSpacing(12)
+                .scrollContentBackground(.hidden)
             }
             .navigationTitle(L10n.t("Chứng chỉ", "Certificates", lang: store.language))
             .navigationBarTitleDisplayMode(.large)
@@ -113,6 +170,9 @@ struct CertificatesView: View {
                         Button { importSheetPayload = ImportSheetPayload() } label: {
                             Label(L10n.t("Nhập cặp .p12 + .mobileprovision", "Import .p12 + .mobileprovision", lang: store.language), systemImage: "key.fill")
                         }
+                        Button { showAntiRevokeDNS = true } label: {
+                            Label(L10n.t("Cài DNS Chống Thu Hồi (.mobileconfig)", "Install Anti-Revoke DNS Profile", lang: store.language), systemImage: "shield.lefthalf.filled.badge.checkmark")
+                        }
                         Button { showUDIDHelp = true } label: {
                             Label(L10n.t("Hướng dẫn lấy UDID thiết bị", "Get Device UDID Helper", lang: store.language), systemImage: "iphone.gen3")
                         }
@@ -136,6 +196,7 @@ struct CertificatesView: View {
                 )
             }
             .sheet(isPresented: $showUDIDHelp) { UDIDHelperSheet() }
+            .sheet(isPresented: $showAntiRevokeDNS) { AntiRevokeDNSSheet() }
             .sheet(item: $detailCert) { cert in CertDetailSheet(cert: cert) }
             .sheet(item: Binding(
                 get: { shareCertZipURL.map { ShareFileWrapper(url: $0) } },
@@ -277,6 +338,31 @@ struct CertificatesView: View {
             }
             .buttonStyle(.plain)
         }
+    }
+
+    private var antiRevokeDNSCard: some View {
+        Button {
+            TSignHaptics.light()
+            showAntiRevokeDNS = true
+        } label: {
+            HStack(spacing: 12) {
+                TAppIOSIconTile(systemName: "shield.lefthalf.filled.badge.checkmark", color: Color(tAppHex: 0x10B981), size: 38, cornerRadius: 10)
+                VStack(alignment: .leading, spacing: 2.5) {
+                    Text(L10n.t("DNS Chống Thu Hồi (Anti-Revoke)", "Anti-Revoke DNS Profile", lang: store.language))
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(palette.primaryText)
+                    Text(L10n.t("Cài hồ sơ .mobileconfig chặn OCSP/PPQ 1 chạm không cần VPN", "1-tap .mobileconfig blocking Apple OCSP/PPQ — zero VPN", lang: store.language))
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.secondaryText)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 6)
+                TAppIOSChevronCircle(palette: palette, size: 22)
+            }
+            .padding(14)
+            .tAppBorderlessCard(palette: palette, cornerRadius: 16)
+        }
+        .buttonStyle(.plain)
     }
 
     private func exportCertPack(_ cert: CertificateRecord) {

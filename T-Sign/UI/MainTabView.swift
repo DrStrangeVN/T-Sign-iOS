@@ -19,18 +19,32 @@ struct MainTabView: View {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
     }
 
+    private var shouldShowFloatingPill: Bool {
+        if otaServer.state.isStreaming && pendingOTAItem == nil && quickInstallPayload == nil {
+            return true
+        }
+        if signer.isSigning && quickInstallPayload == nil {
+            return true
+        }
+        if !downloader.activeTasks.isEmpty {
+            return true
+        }
+        return false
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             tabViewContent
                 .modifier(TSignScrollMinimizeTabBarModifier())
 
-            if otaServer.state.isStreaming && pendingOTAItem == nil && quickInstallPayload == nil {
-                liveBackgroundOTABar
+            if shouldShowFloatingPill {
+                floatingLiveTaskPill
                     .padding(.horizontal, 16)
                     .padding(.bottom, 62)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: shouldShowFloatingPill)
         .task {
             guard !isRunningUnitTests else { return }
             if sourceEngine.apps.isEmpty {
@@ -76,8 +90,9 @@ struct MainTabView: View {
     }
 
     @ViewBuilder
-    private var liveBackgroundOTABar: some View {
-        if case .streamingIPA(let progress, _, _) = otaServer.state {
+    private var floatingLiveTaskPill: some View {
+        if case .streamingIPA(let progress, _, _) = otaServer.state,
+           pendingOTAItem == nil && quickInstallPayload == nil {
             HStack(spacing: 10) {
                 ProgressView().tint(palette.accent)
                 VStack(alignment: .leading, spacing: 2) {
@@ -104,6 +119,63 @@ struct MainTabView: View {
             .padding(.vertical, 10)
             .tAppBorderlessCard(palette: palette, cornerRadius: 16)
             .shadow(color: palette.controlShadow, radius: 14, y: 4)
+        } else if signer.isSigning && quickInstallPayload == nil {
+            HStack(spacing: 10) {
+                ProgressView().tint(palette.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(signer.statusText.isEmpty
+                         ? L10n.t("Đang ký IPA bằng Zsign...", "Signing IPA with Zsign...", lang: store.language)
+                         : signer.statusText)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(palette.primaryText)
+                        .lineLimit(1)
+                    ProgressView(value: signer.progress)
+                        .tint(palette.accent)
+                }
+                Text("\(Int(signer.progress * 100))%")
+                    .font(.system(size: 12, weight: .bold).monospacedDigit())
+                    .foregroundStyle(palette.accent)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .tAppBorderlessCard(palette: palette, cornerRadius: 16)
+            .shadow(color: palette.controlShadow, radius: 14, y: 4)
+        } else if let dl = downloader.activeTasks.first {
+            let count = downloader.activeTasks.count
+            Button {
+                TSignHaptics.light()
+                selectedTab = 0
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 19))
+                        .foregroundStyle(palette.accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(count > 1
+                                 ? "\(dl.title) (+\(count - 1))"
+                                 : dl.title)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(palette.primaryText)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text(dl.formattedSpeed)
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(palette.secondaryText)
+                        }
+                        ProgressView(value: dl.progress)
+                            .tint(palette.accent)
+                    }
+                    Text("\(Int(dl.progress * 100))%")
+                        .font(.system(size: 12, weight: .bold).monospacedDigit())
+                        .foregroundStyle(palette.accent)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .tAppBorderlessCard(palette: palette, cornerRadius: 16)
+                .shadow(color: palette.controlShadow, radius: 14, y: 4)
+            }
+            .buttonStyle(.plain)
         }
     }
 }

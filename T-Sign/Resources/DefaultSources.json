@@ -4,109 +4,176 @@
       "name": "T-Sign Official",
       "url": "https://raw.githubusercontent.com/DrStrangeVN/T-Sign-iOS/main/app-repo.json",
       "category": "Signers",
-      "description": "T-Sign official releases & OTA updates"
+      "description": "T-Sign official releases & OTA updates",
+      "enabled": true
     },
     {
       "name": "AltStore Official",
       "url": "https://apps.altstore.io",
       "category": "Official",
-      "description": "Delta, Clip & official AltStore utilities"
+      "description": "Delta, Clip & official AltStore utilities",
+      "enabled": true
     },
     {
       "name": "SideStore Official",
       "url": "https://apps.sidestore.io",
       "category": "Official",
-      "description": "Official SideStore core apps"
+      "description": "Official SideStore core apps",
+      "enabled": true
     },
     {
       "name": "SideStore Community",
       "url": "https://community-apps.sidestore.io/sidecommunity.json",
       "category": "Community",
-      "description": "Curated open-source & emulator picks"
+      "description": "Curated open-source & emulator picks",
+      "enabled": true
     },
     {
       "name": "Feather Repository",
       "url": "https://raw.githubusercontent.com/khcrysalis/Feather/main/app-repo.json",
       "category": "Signers",
-      "description": "Official Feather releases"
+      "description": "Official Feather releases",
+      "enabled": true
     },
     {
       "name": "KSign Repository",
       "url": "https://raw.githubusercontent.com/Nyasami/Ksign/main/repo.json",
       "category": "Signers",
-      "description": "Official KSign releases"
+      "description": "Official KSign releases",
+      "enabled": true
     },
     {
       "name": "UTM Virtualization",
       "url": "https://alt.getutm.app",
       "category": "Tools",
-      "description": "Run virtual machines on iOS/iPadOS"
+      "description": "Run virtual machines on iOS/iPadOS",
+      "enabled": true
     },
     {
       "name": "Provenance Emulator",
       "url": "https://provenance-emu.com/apps.json",
       "category": "Emulators",
-      "description": "Multi-system retro console emulator"
+      "description": "Multi-system retro console emulator",
+      "enabled": true
+    },
+    {
+      "name": "RetroArch Official",
+      "url": "https://buildbot.libretro.com/stable/altstore.json",
+      "category": "Emulators",
+      "description": "Libretro multi-core retro emulator",
+      "enabled": true
     },
     {
       "name": "OatmealDome (DolphiniOS)",
       "url": "https://altstore.oatmealdome.me",
       "category": "Emulators",
-      "description": "GameCube & Wii emulator builds"
+      "description": "GameCube & Wii emulator builds",
+      "enabled": true
     },
     {
       "name": "RandomSource",
       "url": "https://randomblock1.com/altstore/apps.json",
       "category": "Utilities",
-      "description": "Open-source developer & media utilities"
+      "description": "Open-source developer & media utilities",
+      "enabled": true
     },
     {
       "name": "Quantum Source",
       "url": "https://quarksources.github.io/quantumsource.json",
       "category": "Community",
-      "description": "Large curated open IPA catalog"
+      "description": "Large curated open IPA catalog",
+      "enabled": true
     },
     {
       "name": "Quantum Source++",
       "url": "https://quarksources.github.io/dist/quantumsource++.min.json",
       "category": "Community",
-      "description": "Expanded Quantum community IPA catalog"
+      "description": "Expanded Quantum community IPA catalog",
+      "enabled": true
     },
     {
       "name": "WuXu's Library",
       "url": "https://wuxu1.github.io/wuxu-complete.json",
       "category": "Community",
-      "description": "Popular community utilities & apps"
+      "description": "Popular community utilities & apps",
+      "enabled": true
     },
     {
-      "name": "swaggyP36000 Library",
-      "url": "https://raw.githubusercontent.com/swaggyP36000/TrollStore-IPAs/main/apps.json",
+      "name": "WuXu's Library++",
+      "url": "https://wuxu1.github.io/wuxu-complete-plus.json",
       "category": "Community",
-      "description": "130+ open-source & utility IPAs"
+      "description": "Tweaked social, media & utility IPA builds",
+      "enabled": true
     },
     {
-      "name": "DriftyWinds Repo",
-      "url": "https://raw.githubusercontent.com/driftywinds/driftywinds.github.io/master/AltStore/apps.json",
-      "category": "Utilities",
-      "description": "Tweaked & utility IPA builds"
+      "name": "swaggyP36000 IPA Library",
+      "url": "https://raw.githubusercontent.com/swaggyP36000/TrollStore-IPAs/main/apps_esign.json",
+      "category": "Community",
+      "description": "620+ open-source, tweaked & utility IPAs",
+      "enabled": true
     },
     {
-      "name": "YTLitePlus Official",
-      "url": "https://raw.githubusercontent.com/Balackburn/YTLitePlusAltstore/main/apps.json",
-      "category": "Utilities",
-      "description": "Open-source YTLitePlus builds & news"
+      "name": "NabzClan / Sidelix Store",
+      "url": "https://appstore.nabzclan.vip/repos/altstore.php",
+      "category": "Community",
+      "description": "280+ tweaked apps, emulators & games",
+      "enabled": true
     },
     {
       "name": "CyPwn IPA Library",
       "url": "https://ipa.cypwn.xyz/cypwn.json",
       "category": "Community",
-      "description": "Fast curated IPA repository with frequent updates"
+      "description": "210+ curated tweaked IPAs with frequent updates",
+      "enabled": true
+    },
+    {
+      "name": "SideloadLabs (EeveeSpotify)",
+      "url": "https://raw.githubusercontent.com/SideloadLabs/Sideload-Labs-AltSource/refs/heads/main/apps.json",
+      "category": "Media",
+      "description": "EeveeSpotify & curated audio builds",
+      "enabled": true
+    },
+    {
+      "name": "YTLitePlus Official",
+      "url": "https://raw.githubusercontent.com/Balackburn/YTLitePlusAltstore/main/apps.json",
+      "category": "Media",
+      "description": "Open-source YTLitePlus builds & news",
+      "enabled": true
+    },
+    {
+      "name": "YouTubePlus (YTLite)",
+      "url": "https://raw.githubusercontent.com/mrdrvt99/Altstore-Repository/main/ytlite.json",
+      "category": "Media",
+      "description": "Direct YTLite / YouTubePlus IPA feed",
+      "enabled": true
+    },
+    {
+      "name": "Panda App Ru++",
+      "url": "https://raw.githubusercontent.com/Vizunchik/AltStoreRus/master/apps.json",
+      "category": "Community",
+      "description": "Tweaked social & utility builds with screenshots",
+      "enabled": true
+    },
+    {
+      "name": "DriftyWinds Repo",
+      "url": "https://raw.githubusercontent.com/driftywinds/driftywinds.github.io/master/AltStore/apps.json",
+      "category": "Utilities",
+      "description": "Tweaked & utility IPA builds",
+      "enabled": true
     },
     {
       "name": "iSH Shell",
       "url": "https://ish.app/altstore.json",
       "category": "Tools",
-      "description": "Alpine Linux shell on iOS"
+      "description": "Alpine Linux shell on iOS",
+      "enabled": true
+    },
+    {
+      "name": "AppTesters Mega Repo (10,900+)",
+      "url": "https://repository.apptesters.org",
+      "category": "Mega",
+      "description": "Massive 10,900+ IPA catalog (11 MB JSON — toggle ON anytime)",
+      "enabled": false
     }
   ]
 }

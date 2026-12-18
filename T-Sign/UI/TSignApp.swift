@@ -2,11 +2,35 @@
 
 import LocalAuthentication
 import SwiftUI
+import UIKit
+
+final class TSignAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        handleEventsForBackgroundURLSession identifier: String,
+        completionHandler: @escaping () -> Void
+    ) {
+        if identifier == TurboDownloadManager.backgroundSessionIdentifier {
+            Task { @MainActor in
+                TurboDownloadManager.shared.backgroundCompletionHandler = completionHandler
+            }
+        } else {
+            completionHandler()
+        }
+    }
+}
+
+extension Notification.Name {
+    static let tsignShowOnboarding = Notification.Name("tsign.showOnboarding")
+}
 
 @main
 struct TSignApp: App {
+    @UIApplicationDelegateAdaptor(TSignAppDelegate.self) private var appDelegate
+
     @StateObject private var store = WorkspaceStore.shared
     @StateObject private var sourceEngine = SourceEngine.shared
+    @StateObject private var tweakRepoEngine = TweakRepoEngine.shared
     @StateObject private var downloader = TurboDownloadManager.shared
     @StateObject private var signer = TSignEngine.shared
     @StateObject private var otaServer = LocalOTAServer.shared
@@ -18,6 +42,7 @@ struct TSignApp: App {
             TSignRootView()
                 .environmentObject(store)
                 .environmentObject(sourceEngine)
+                .environmentObject(tweakRepoEngine)
                 .environmentObject(downloader)
                 .environmentObject(signer)
                 .environmentObject(otaServer)
@@ -58,6 +83,7 @@ private struct TSignRootView: View {
     @State private var studioItem: LocalIPAItem?
     @State private var certPrompt: RootCertPrompt?
     @State private var pendingRemoteConfirm: PendingRemoteURLConfirm?
+    @State private var showOnboarding: Bool = false
     @State private var isImportingIncomingFile: Bool = false
     @State private var alertMessage: String?
 
@@ -110,6 +136,19 @@ private struct TSignRootView: View {
             } else {
                 authenticate()
             }
+            if !isRunningUnitTests && !store.hasCompletedOnboarding {
+                showOnboarding = true
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .tsignShowOnboarding)) { _ in
+            showOnboarding = true
+        }
+        .sheet(isPresented: $showOnboarding) {
+            OnboardingSheet(onRequestImportCert: {
+                selectedTab = 3
+            })
+            .environmentObject(store)
+            .environment(\.tAppIOSPalette, palette)
         }
         .task {
             guard !isRunningUnitTests else { return }
@@ -331,7 +370,22 @@ private struct TSignRootView: View {
             Task {
                 let res = await sourceEngine.importSources(rawInput: rawSourceURL, store: store)
                 if res.added > 0 {
+                    TSignHaptics.success()
                     alertMessage = L10n.t("Đã thêm \(res.added) nguồn mới.", "Added \(res.added) source(s).", lang: store.language)
+                }
+            }
+        case .importSources(let rawData):
+            selectedTab = 1
+            let decoded = SourceEngine.decodeSourcesDeepLinkPayload(rawData)
+            Task {
+                let res = await sourceEngine.importSources(rawInput: decoded, store: store)
+                if res.added > 0 {
+                    TSignHaptics.success()
+                    alertMessage = L10n.t("Đã nhập \(res.added) nguồn IPA từ mã QR/liên kết.", "Imported \(res.added) IPA source(s) from QR/link.", lang: store.language)
+                } else if let err = res.error {
+                    alertMessage = err
+                } else {
+                    alertMessage = L10n.t("Tất cả nguồn trong mã QR đã có sẵn.", "All sources from this QR link are already added.", lang: store.language)
                 }
             }
         }

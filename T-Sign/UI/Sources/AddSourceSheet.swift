@@ -159,10 +159,10 @@ struct AddSourceSheet: View {
 
     private static let quickDirectory: [(name: String, category: String, url: String)] = [
         ("T-Sign Official", "Signers", "https://raw.githubusercontent.com/DrStrangeVN/T-Sign-iOS/main/app-repo.json"),
-        ("swaggyP36000 IPA Library", "Community", "https://raw.githubusercontent.com/swaggyP36000/TrollStore-IPAs/main/apps.json"),
-        ("Quantum Source++", "Community", "https://quarksources.github.io/dist/quantumsource++.min.json"),
-        ("OatmealDome (DolphiniOS)", "Emulators", "https://altstore.oatmealdome.me"),
-        ("YTLitePlus Official", "Utilities", "https://raw.githubusercontent.com/Balackburn/YTLitePlusAltstore/main/apps.json")
+        ("swaggyP36000 IPA Library (620+)", "Community", "https://raw.githubusercontent.com/swaggyP36000/TrollStore-IPAs/main/apps_esign.json"),
+        ("NabzClan / Sidelix (280+)", "Community", "https://appstore.nabzclan.vip/repos/altstore.php"),
+        ("WuXu's Library++", "Social", "https://raw.githubusercontent.com/WuXu1/WuXu1.github.io/main/WuXu's%20Library++.json"),
+        ("AppTesters Mega Repo (10,900+)", "Mega", "https://repository.apptesters.org")
     ]
 }
 
@@ -173,6 +173,7 @@ struct SourceManagerSheet: View {
     @Environment(\.dismiss) var dismiss
 
     @State private var showAdd: Bool = false
+    @State private var showQRShare: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -204,8 +205,15 @@ struct SourceManagerSheet: View {
                                 }
                                 Button {
                                     UIPasteboard.general.string = SourceEngine.exportESignSourceString(sources: store.sources)
+                                    TSignHaptics.success()
                                 } label: {
                                     Label(L10n.t("Copy chuỗi ESign source[...]", "Copy ESign source[...] Base64", lang: store.language), systemImage: "chevron.left.forwardslash.chevron.right")
+                                }
+                                Button {
+                                    TSignHaptics.light()
+                                    showQRShare = true
+                                } label: {
+                                    Label(L10n.t("Chia sẻ mã QR bộ nguồn", "Share Source Bundle QR", lang: store.language), systemImage: "qrcode")
                                 }
                             } label: {
                                 Label(L10n.t("Xuất nguồn", "Export Repos", lang: store.language), systemImage: "doc.on.doc")
@@ -233,8 +241,17 @@ struct SourceManagerSheet: View {
                                                 .lineLimit(1)
                                             HStack(spacing: 8) {
                                                 Text("\(src.appCount) apps")
-                                                    .font(.system(size: 11).monospacedDigit())
+                                                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
                                                     .foregroundStyle(palette.accent)
+                                                if let ms = src.latencyMs {
+                                                    Text("\(ms)ms")
+                                                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                                                        .foregroundStyle(ms < 1200 ? palette.success : palette.warning)
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 1.5)
+                                                        .background((ms < 1200 ? palette.success : palette.warning).opacity(0.12))
+                                                        .clipShape(Capsule())
+                                                }
                                                 if let err = src.lastError {
                                                     Text(err)
                                                         .font(.system(size: 11))
@@ -289,6 +306,80 @@ struct SourceManagerSheet: View {
                 }
             }
             .sheet(isPresented: $showAdd) { AddSourceSheet() }
+            .sheet(isPresented: $showQRShare) { SourceBundleQRSheet() }
+        }
+    }
+}
+
+private struct SourceBundleQRSheet: View {
+    @EnvironmentObject var store: WorkspaceStore
+    @Environment(\.tAppIOSPalette) var palette
+    @Environment(\.dismiss) var dismiss
+    @State private var copied: Bool = false
+
+    private var deepLink: String {
+        SourceEngine.exportSourcesDeepLink(sources: store.sources)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                palette.canvas.ignoresSafeArea()
+                VStack(spacing: 18) {
+                    if let qr = QRCodeGenerator.shared.image(for: deepLink, scale: 9) {
+                        Image(uiImage: qr)
+                            .interpolation(.none)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 220, height: 220)
+                            .padding(18)
+                            .background(Color.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    }
+
+                    VStack(spacing: 6) {
+                        Text(L10n.t("Quét trên iPhone khác để nhập \(store.sources.filter(\.isEnabled).count) nguồn", "Scan on another iPhone to import \(store.sources.filter(\.isEnabled).count) repos", lang: store.language))
+                            .font(.system(size: 15.5, weight: .bold))
+                            .foregroundStyle(palette.primaryText)
+                            .multilineTextAlignment(.center)
+                        Text(L10n.t("Mở Camera iOS → quét mã QR → T-Sign tự động nhập toàn bộ danh sách kho IPA đang bật.", "Point iOS Camera at this QR → T-Sign automatically imports your active IPA sources.", lang: store.language))
+                            .font(.system(size: 13))
+                            .foregroundStyle(palette.secondaryText)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(.horizontal, 12)
+
+                    Button {
+                        UIPasteboard.general.string = deepLink
+                        TSignHaptics.success()
+                        copied = true
+                    } label: {
+                        Label(
+                            copied ? L10n.t("Đã sao chép liên kết tsign://", "Copied tsign:// Link", lang: store.language)
+                                   : L10n.t("Sao chép liên kết chia sẻ", "Copy Shareable Link", lang: store.language),
+                            systemImage: copied ? "checkmark" : "doc.on.doc"
+                        )
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(palette.accent)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 20)
+
+                    Spacer()
+                }
+                .padding(.top, 24)
+            }
+            .navigationTitle(L10n.t("Chia sẻ bộ nguồn QR", "Source Bundle QR", lang: store.language))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(L10n.t("Đóng", "Done", lang: store.language)) { dismiss() }
+                }
+            }
         }
     }
 }

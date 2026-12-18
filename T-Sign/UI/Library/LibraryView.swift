@@ -77,19 +77,29 @@ struct LibraryView: View {
             ZStack(alignment: .bottom) {
                 palette.canvas.ignoresSafeArea()
 
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        if let update = updater.availableUpdate {
+                List {
+                    if let update = updater.availableUpdate {
+                        Section {
                             AppUpdateBanner(
                                 update: update,
                                 onTapUpdate: { updater.showUpdateSheet = true },
                                 onTapDismiss: { updater.skipUpdate(update, store: store) }
                             )
                         }
+                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    }
 
+                    Section {
                         activeCertificateBanner
+                    }
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
 
-                        if isImportingFiles {
+                    if isImportingFiles {
+                        Section {
                             HStack(spacing: 10) {
                                 ProgressView().tint(palette.accent)
                                 Text(L10n.t("Đang nhập & phân tích IPA...", "Importing & indexing IPA...", lang: store.language))
@@ -101,7 +111,12 @@ struct LibraryView: View {
                             .padding(.vertical, 10)
                             .tAppBorderlessCard(palette: palette, cornerRadius: 14)
                         }
+                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    }
 
+                    Section {
                         Picker("", selection: $segment) {
                             let unsignedCount = store.localIPAs.filter { !$0.isSigned }.count
                             let signedCount = store.localIPAs.filter { $0.isSigned }.count
@@ -112,20 +127,25 @@ struct LibraryView: View {
                         }
                         .pickerStyle(.segmented)
                         .onChange(of: segment) { _, _ in
+                            TSignHaptics.selection()
                             isSelectionMode = false
                             selectedIDs.removeAll()
                         }
-
-                        if segment == .downloads {
-                            downloadsSection
-                        } else {
-                            ipaListSection
-                        }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 6)
-                    .padding(.bottom, isSelectionMode && !selectedIDs.isEmpty ? 88 : 28)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+
+                    if segment == .downloads {
+                        downloadsListSection
+                    } else {
+                        ipaListSections
+                    }
                 }
+                .listStyle(.insetGrouped)
+                .listSectionSpacing(12)
+                .scrollContentBackground(.hidden)
+                .contentMargins(.bottom, isSelectionMode && !selectedIDs.isEmpty ? 88 : 28, for: .scrollContent)
 
                 if isSelectionMode && !selectedIDs.isEmpty {
                     batchActionBar
@@ -323,9 +343,10 @@ struct LibraryView: View {
         .buttonStyle(.plain)
     }
 
-    private var ipaListSection: some View {
-        Group {
-            if filteredIPAs.isEmpty {
+    @ViewBuilder
+    private var ipaListSections: some View {
+        if filteredIPAs.isEmpty {
+            Section {
                 VStack(spacing: 12) {
                     Image(systemName: segment == .signed ? "checkmark.seal" : "shippingbox")
                         .font(.system(size: 32, weight: .medium))
@@ -341,32 +362,93 @@ struct LibraryView: View {
                 .padding(.vertical, 44)
                 .padding(.horizontal, 20)
                 .tAppBorderlessCard(palette: palette, cornerRadius: 16)
-            } else {
-                LazyVStack(spacing: 0) {
-                    ForEach(Array(filteredIPAs.enumerated()), id: \.element.id) { idx, item in
-                        let appUpdate = availableUpdatesByBundleID[item.bundleIdentifier.lowercased()]
-                        LocalIPARow(
-                            item: item,
-                            updateAvailableVersion: appUpdate?.latestVersion,
-                            language: store.language,
-                            isSelectionMode: isSelectionMode,
-                            isSelected: selectedIDs.contains(item.id),
-                            showDivider: idx < filteredIPAs.count - 1,
-                            onToggleSelect: {
-                                if selectedIDs.contains(item.id) { selectedIDs.remove(item.id) }
-                                else { selectedIDs.insert(item.id) }
-                            },
-                            onSign: { signingRequest = SigningRequest(item: item, initialOptions: nil) },
-                            onQuickInstall: { quickInstallPayload = QuickInstallPayload(source: .localIPA(item, autoStart: true)) },
-                            onClone: { signingRequest = SigningRequest(item: item, initialOptions: cloneOptions(for: item)) },
-                            onInstall: { pendingOTAItem = item },
-                            onInspect: { inspectTarget = item },
-                            onShare: { shareURL = store.ipaURL(for: item) },
-                            onDelete: { store.deleteIPA(item) }
-                        )
+            }
+            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+        } else {
+            Section {
+                ForEach(filteredIPAs) { item in
+                    let appUpdate = availableUpdatesByBundleID[item.bundleIdentifier.lowercased()]
+                    LocalIPARow(
+                        item: item,
+                        updateAvailableVersion: appUpdate?.latestVersion,
+                        language: store.language,
+                        isSelectionMode: isSelectionMode,
+                        isSelected: selectedIDs.contains(item.id),
+                        showDivider: false,
+                        onToggleSelect: {
+                            TSignHaptics.selection()
+                            if selectedIDs.contains(item.id) { selectedIDs.remove(item.id) }
+                            else { selectedIDs.insert(item.id) }
+                        },
+                        onSign: {
+                            TSignHaptics.light()
+                            signingRequest = SigningRequest(item: item, initialOptions: nil)
+                        },
+                        onQuickInstall: {
+                            TSignHaptics.medium()
+                            quickInstallPayload = QuickInstallPayload(source: .localIPA(item, autoStart: true))
+                        },
+                        onClone: {
+                            TSignHaptics.light()
+                            signingRequest = SigningRequest(item: item, initialOptions: cloneOptions(for: item))
+                        },
+                        onInstall: {
+                            TSignHaptics.medium()
+                            pendingOTAItem = item
+                        },
+                        onInspect: { inspectTarget = item },
+                        onShare: { shareURL = store.ipaURL(for: item) },
+                        onDelete: {
+                            TSignHaptics.warning()
+                            store.deleteIPA(item)
+                        }
+                    )
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                    .listRowBackground(palette.card)
+                    .listRowSeparatorTint(palette.divider)
+                    .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                        Button {
+                            TSignHaptics.medium()
+                            if item.isSigned {
+                                pendingOTAItem = item
+                            } else {
+                                quickInstallPayload = QuickInstallPayload(source: .localIPA(item, autoStart: true))
+                            }
+                        } label: {
+                            Label(
+                                item.isSigned ? L10n.t("Cài OTA", "Install", lang: store.language) : L10n.t("Cài luôn", "Quick", lang: store.language),
+                                systemImage: item.isSigned ? "arrow.down.app.fill" : "bolt.fill"
+                            )
+                        }
+                        .tint(palette.accent)
+
+                        Button {
+                            TSignHaptics.light()
+                            signingRequest = SigningRequest(item: item, initialOptions: nil)
+                        } label: {
+                            Label(L10n.t("Phòng ký", "Studio", lang: store.language), systemImage: "signature")
+                        }
+                        .tint(Color(tAppHex: 0x3D68FF))
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button(role: .destructive) {
+                            TSignHaptics.warning()
+                            store.deleteIPA(item)
+                        } label: {
+                            Label(L10n.t("Xoá", "Delete", lang: store.language), systemImage: "trash")
+                        }
+
+                        Button {
+                            TSignHaptics.light()
+                            shareURL = store.ipaURL(for: item)
+                        } label: {
+                            Label(L10n.t("Xuất", "Share", lang: store.language), systemImage: "square.and.arrow.up")
+                        }
+                        .tint(Color(tAppHex: 0x0EA5E9))
                     }
                 }
-                .tAppBorderlessCard(palette: palette, cornerRadius: 16)
             }
         }
     }
@@ -381,9 +463,10 @@ struct LibraryView: View {
         return opts
     }
 
-    private var downloadsSection: some View {
-        Group {
-            if downloader.tasks.isEmpty {
+    @ViewBuilder
+    private var downloadsListSection: some View {
+        if downloader.tasks.isEmpty {
+            Section {
                 VStack(spacing: 10) {
                     Image(systemName: "arrow.down.circle")
                         .font(.system(size: 30, weight: .medium))
@@ -395,64 +478,68 @@ struct LibraryView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 44)
                 .tAppBorderlessCard(palette: palette, cornerRadius: 16)
-            } else {
-                VStack(spacing: 10) {
-                    HStack {
-                        Spacer()
-                        Button(L10n.t("Xoá mục đã xong", "Clear Finished", lang: store.language)) {
-                            downloader.clearCompleted()
+            }
+            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+        } else {
+            Section {
+                ForEach(downloader.tasks) { task in
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 12) {
+                            AsyncAppIconView(urlString: task.iconURL, localURL: nil, fallbackName: task.title, size: 42, cornerRadius: 10)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(task.title)
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(palette.primaryText)
+                                Text(task.errorMessage ?? task.formattedProgress)
+                                    .font(.system(size: 12).monospacedDigit())
+                                    .foregroundStyle(task.state == .failed ? palette.danger : palette.secondaryText)
+                            }
+                            Spacer()
+                            if task.state == .downloading {
+                                Text(task.formattedSpeed)
+                                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(palette.accent)
+                                Button { downloader.pause(id: task.id) } label: {
+                                    Image(systemName: "pause.circle.fill").font(.system(size: 22)).foregroundStyle(palette.secondaryText)
+                                }
+                                .buttonStyle(.plain)
+                            } else if task.state == .paused {
+                                Button { downloader.resume(id: task.id) } label: {
+                                    Image(systemName: "play.circle.fill").font(.system(size: 22)).foregroundStyle(palette.accent)
+                                }
+                                .buttonStyle(.plain)
+                            } else if task.state == .completed {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(palette.success)
+                            }
+                            Button { downloader.cancel(id: task.id) } label: {
+                                Image(systemName: "xmark.circle.fill").font(.system(size: 20)).foregroundStyle(palette.secondaryText)
+                            }
+                            .buttonStyle(.plain)
                         }
+                        if task.state == .downloading || task.state == .paused {
+                            ProgressView(value: task.progress)
+                                .tint(palette.accent)
+                        }
+                    }
+                    .padding(.vertical, 6)
+                    .listRowBackground(palette.card)
+                    .listRowSeparatorTint(palette.divider)
+                }
+            } header: {
+                HStack {
+                    Text(L10n.t("Tải nền (Background)", "Background Queue", lang: store.language))
                         .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(palette.accent)
+                        .foregroundStyle(palette.secondaryText)
+                        .textCase(nil)
+                    Spacer()
+                    Button(L10n.t("Xoá mục đã xong", "Clear Finished", lang: store.language)) {
+                        downloader.clearCompleted()
                     }
-                    VStack(spacing: 0) {
-                        ForEach(Array(downloader.tasks.enumerated()), id: \.element.id) { idx, task in
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack(spacing: 12) {
-                                    AsyncAppIconView(urlString: task.iconURL, localURL: nil, fallbackName: task.title, size: 42, cornerRadius: 10)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(task.title)
-                                            .font(.system(size: 15, weight: .semibold))
-                                            .foregroundStyle(palette.primaryText)
-                                        Text(task.errorMessage ?? task.formattedProgress)
-                                            .font(.system(size: 12).monospacedDigit())
-                                            .foregroundStyle(task.state == .failed ? palette.danger : palette.secondaryText)
-                                    }
-                                    Spacer()
-                                    if task.state == .downloading {
-                                        Text(task.formattedSpeed)
-                                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                                            .foregroundStyle(palette.accent)
-                                        Button { downloader.pause(id: task.id) } label: {
-                                            Image(systemName: "pause.circle.fill").font(.system(size: 22)).foregroundStyle(palette.secondaryText)
-                                        }
-                                        .buttonStyle(.plain)
-                                    } else if task.state == .paused {
-                                        Button { downloader.resume(id: task.id) } label: {
-                                            Image(systemName: "play.circle.fill").font(.system(size: 22)).foregroundStyle(palette.accent)
-                                        }
-                                        .buttonStyle(.plain)
-                                    } else if task.state == .completed {
-                                        Image(systemName: "checkmark.circle.fill").foregroundStyle(palette.success)
-                                    }
-                                    Button { downloader.cancel(id: task.id) } label: {
-                                        Image(systemName: "xmark.circle.fill").font(.system(size: 20)).foregroundStyle(palette.secondaryText)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                                if task.state == .downloading || task.state == .paused {
-                                    ProgressView(value: task.progress)
-                                        .tint(palette.accent)
-                                }
-                            }
-                            .padding(14)
-
-                            if idx < downloader.tasks.count - 1 {
-                                Rectangle().fill(palette.divider).frame(height: 0.5).padding(.leading, 68)
-                            }
-                        }
-                    }
-                    .tAppBorderlessCard(palette: palette, cornerRadius: 16)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(palette.accent)
+                    .textCase(nil)
                 }
             }
         }

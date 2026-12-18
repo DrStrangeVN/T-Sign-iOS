@@ -72,6 +72,27 @@ public struct RepoFetchResult: Sendable {
     public let apps: [StoreApp]
     public let news: [StoreNewsItem]
     public let error: String?
+    public let latencyMs: Int?
+
+    public init(
+        sourceID: UUID,
+        sourceName: String,
+        sourceIconURL: String?,
+        sourceSubtitle: String?,
+        apps: [StoreApp],
+        news: [StoreNewsItem],
+        error: String?,
+        latencyMs: Int? = nil
+    ) {
+        self.sourceID = sourceID
+        self.sourceName = sourceName
+        self.sourceIconURL = sourceIconURL
+        self.sourceSubtitle = sourceSubtitle
+        self.apps = apps
+        self.news = news
+        self.error = error
+        self.latencyMs = latencyMs
+    }
 }
 
 @MainActor
@@ -96,7 +117,7 @@ public final class SourceEngine: ObservableObject {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 12
         config.timeoutIntervalForResource = 20
-        config.httpAdditionalHeaders = ["User-Agent": "T-Sign/2.3 (iOS; AltStore/Feather Compatible)"]
+        config.httpAdditionalHeaders = ["User-Agent": "T-Sign/2.4 (iOS; AltStore/Feather Compatible)"]
         self.session = URLSession(configuration: config)
 
         loadDiskCache()
@@ -153,6 +174,9 @@ public final class SourceEngine: ObservableObject {
                 resultsBySourceID[result.sourceID] = result
                 completedCount += 1
                 if let idx = store.sources.firstIndex(where: { $0.id == result.sourceID }) {
+                    if let ms = result.latencyMs {
+                        store.sources[idx].latencyMs = ms
+                    }
                     if let err = result.error {
                         store.sources[idx].lastError = err
                     } else {
@@ -193,6 +217,61 @@ public final class SourceEngine: ObservableObject {
             .joined(separator: "\n")
         return "source[\(Data(joined.utf8).base64EncodedString())]"
     }
+
+    /// Exports enabled HTTP source URLs as a compact `tsign://import-sources?data=<base64url>` QR deep link.
+    nonisolated public static func exportSourcesDeepLink(sources: [RepoSource]) -> String {
+        let urls = sources
+            .filter { $0.isEnabled && $0.url.lowercased().hasPrefix("http") }
+            .map(\.url)
+        let joined = urls.joined(separator: "\n")
+        let b64 = Data(joined.utf8)
+            .base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return "tsign://import-sources?data=\(b64)"
+    }
+
+    /// Decodes a `tsign://import-sources?data=...` parameter back into newline-separated URLs.
+    nonisolated public static func decodeSourcesDeepLinkPayload(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains("http://") || trimmed.contains("https://") {
+            return trimmed
+        }
+        var b64 = trimmed
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let rem = b64.count % 4
+        if rem > 0 {
+            b64 += String(repeating: "=", count: 4 - rem)
+        }
+        if let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters),
+           let decoded = String(data: data, encoding: .utf8),
+           !decoded.isEmpty {
+            return decoded
+        }
+        return trimmed
+    }
+
+    /// Returns apps updated within the last `withinDays` days (sorted newest first) for the "Mới cập nhật" spotlight strip.
+    public func recentlyUpdatedApps(withinDays: Int = 7, limit: Int = 18) -> [StoreApp] {
+        let cutoff = Calendar.current.date(byAdding: .day, value: -withinDays, to: Date()) ?? Date()
+        let cutoffISO = Self.dayDateFormatter.string(from: cutoff)
+        let recent = apps.filter { app in
+            guard let rawDate = app.latestVersion?.date, rawDate.count >= 10 else { return false }
+            let prefix = String(rawDate.prefix(10))
+            return prefix >= cutoffISO && prefix <= "2099-12-31"
+        }
+        return Array(recent.prefix(limit))
+    }
+
+    private static let dayDateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.calendar = Calendar(identifier: .gregorian)
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        return df
+    }()
 
     /// Matches locally imported/signed IPAs against live repository apps where a newer version is available.
     public func availableAppUpdates(for localIPAs: [LocalIPAItem]) -> [InstalledAppUpdate] {
@@ -287,8 +366,81 @@ public final class SourceEngine: ObservableObject {
         }
     }
 
-    private static func deduplicateAndSort(_ list: [StoreApp]) -> [StoreApp] {
-        list.sorted {
+    /// Groups duplicate apps sharing the same `bundleIdentifier` across repos into one `StoreApp` with `mirrors`,
+    /// preserving the newest/richest entry as primary and sorting by latest release date.
+    nonisolated public static func deduplicateAndSort(_ list: [StoreApp]) -> [StoreApp] {
+        var grouped: [String: [StoreApp]] = [:]
+        grouped.reserveCapacity(list.count)
+
+        for app in list {
+            let trimmedID = app.bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let key = (!trimmedID.isEmpty && !trimmedID.hasPrefix("app."))
+                ? trimmedID
+                : "name::\(app.name.lowercased())::\(app.sourceURL.lowercased())"
+            grouped[key, default: []].append(app)
+        }
+
+        var merged: [StoreApp] = []
+        merged.reserveCapacity(grouped.count)
+
+        for (_, group) in grouped {
+            if group.count == 1, let single = group.first {
+                merged.append(single)
+                continue
+            }
+
+            // Rank mirrors by newest version first, then latest date, then screenshot richness
+            let ranked = group.sorted { a, b in
+                let va = a.latestVersion?.version ?? "0"
+                let vb = b.latestVersion?.version ?? "0"
+                let cmp = SemVer.compare(va, vb)
+                if cmp != .orderedSame { return cmp == .orderedDescending }
+                let da = a.latestVersion?.date ?? ""
+                let db = b.latestVersion?.date ?? ""
+                if da != db { return da > db }
+                return a.screenshotURLs.count > b.screenshotURLs.count
+            }
+
+            guard let primary = ranked.first else { continue }
+
+            var seenSource = Set<String>()
+            var mirrors: [StoreAppMirror] = []
+            for entry in ranked {
+                let sKey = entry.sourceURL.lowercased()
+                if seenSource.insert(sKey).inserted {
+                    mirrors.append(StoreAppMirror(
+                        sourceName: entry.sourceName,
+                        sourceURL: entry.sourceURL,
+                        versions: entry.versions
+                    ))
+                }
+            }
+
+            let bestIcon = ranked.compactMap(\.iconURL).first(where: { !$0.isEmpty })
+            let bestDev = ranked.compactMap(\.developerName).first(where: { !$0.isEmpty })
+            let bestSub = ranked.compactMap(\.subtitle).first(where: { !$0.isEmpty })
+            let bestDesc = ranked.compactMap(\.localizedDescription).max(by: { $0.count < $1.count })
+            let bestCategory = ranked.compactMap(\.category).first(where: { !$0.isEmpty })
+            let bestShots = ranked.map(\.screenshotURLs).max(by: { $0.count < $1.count }) ?? []
+
+            merged.append(StoreApp(
+                name: primary.name,
+                bundleIdentifier: primary.bundleIdentifier,
+                developerName: bestDev,
+                subtitle: bestSub,
+                localizedDescription: bestDesc,
+                iconURL: bestIcon,
+                tintColor: primary.tintColor,
+                category: bestCategory,
+                screenshotURLs: bestShots,
+                versions: primary.versions,
+                sourceName: primary.sourceName,
+                sourceURL: primary.sourceURL,
+                mirrors: mirrors
+            ))
+        }
+
+        return merged.sorted {
             let d0 = $0.latestVersion?.date ?? ""
             let d1 = $1.latestVersion?.date ?? ""
             if d0 != d1 { return d0 > d1 }
@@ -306,25 +458,37 @@ public final class SourceEngine: ObservableObject {
             return RepoFetchResult(sourceID: source.id, sourceName: source.name, sourceIconURL: source.iconURL, sourceSubtitle: source.subtitle, apps: [], news: [], error: "URL không hợp lệ")
         }
 
+        let started = Date()
         do {
             let (data, response) = try await session.data(from: url)
+            let elapsedMs = max(1, Int(Date().timeIntervalSince(started) * 1000))
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                return RepoFetchResult(sourceID: source.id, sourceName: source.name, sourceIconURL: source.iconURL, sourceSubtitle: source.subtitle, apps: [], news: [], error: "HTTP \(http.statusCode)")
+                return RepoFetchResult(sourceID: source.id, sourceName: source.name, sourceIconURL: source.iconURL, sourceSubtitle: source.subtitle, apps: [], news: [], error: "HTTP \(http.statusCode)", latencyMs: elapsedMs)
             }
             guard let parsed = decodeRepoData(data, sourceID: source.id, fallbackName: source.name, sourceURL: source.url) else {
-                return RepoFetchResult(sourceID: source.id, sourceName: source.name, sourceIconURL: source.iconURL, sourceSubtitle: source.subtitle, apps: [], news: [], error: "Không parse được JSON")
+                return RepoFetchResult(sourceID: source.id, sourceName: source.name, sourceIconURL: source.iconURL, sourceSubtitle: source.subtitle, apps: [], news: [], error: "Không parse được JSON", latencyMs: elapsedMs)
             }
             let cacheFile = cacheDir.appendingPathComponent("\(source.id.uuidString).json")
             try? data.write(to: cacheFile, options: .atomic)
-            return parsed
+            return RepoFetchResult(
+                sourceID: parsed.sourceID,
+                sourceName: parsed.sourceName,
+                sourceIconURL: parsed.sourceIconURL,
+                sourceSubtitle: parsed.sourceSubtitle,
+                apps: parsed.apps,
+                news: parsed.news,
+                error: nil,
+                latencyMs: elapsedMs
+            )
         } catch {
+            let elapsedMs = max(1, Int(Date().timeIntervalSince(started) * 1000))
             // Fall back to disk cache if offline
             let cacheFile = cacheDir.appendingPathComponent("\(source.id.uuidString).json")
             if let data = try? Data(contentsOf: cacheFile),
                let parsed = decodeRepoData(data, sourceID: source.id, fallbackName: source.name, sourceURL: source.url) {
-                return RepoFetchResult(sourceID: source.id, sourceName: parsed.sourceName, sourceIconURL: parsed.sourceIconURL, sourceSubtitle: parsed.sourceSubtitle, apps: parsed.apps, news: parsed.news, error: "Offline (cache)")
+                return RepoFetchResult(sourceID: source.id, sourceName: parsed.sourceName, sourceIconURL: parsed.sourceIconURL, sourceSubtitle: parsed.sourceSubtitle, apps: parsed.apps, news: parsed.news, error: "Offline (cache)", latencyMs: elapsedMs)
             }
-            return RepoFetchResult(sourceID: source.id, sourceName: source.name, sourceIconURL: source.iconURL, sourceSubtitle: source.subtitle, apps: [], news: [], error: error.localizedDescription)
+            return RepoFetchResult(sourceID: source.id, sourceName: source.name, sourceIconURL: source.iconURL, sourceSubtitle: source.subtitle, apps: [], news: [], error: error.localizedDescription, latencyMs: elapsedMs)
         }
     }
 
@@ -370,10 +534,22 @@ public final class SourceEngine: ObservableObject {
             var screenshots: [String] = []
             if let directShots = appObj["screenshotURLs"] as? [String] {
                 screenshots = directShots
-            } else if let shotsDict = appObj["screenshots"] as? [String: Any],
-                      let iphone = shotsDict["iphone"] as? [[String: Any]] {
-                screenshots = iphone.compactMap { $0["imageURL"] as? String }
+            } else if let directArray = appObj["screenshots"] as? [String] {
+                screenshots = directArray
+            } else if let directObjs = appObj["screenshots"] as? [[String: Any]] {
+                screenshots = directObjs.compactMap { $0["imageURL"] as? String ?? $0["url"] as? String }
+            } else if let shotsDict = appObj["screenshots"] as? [String: Any] {
+                if let iphoneObjs = shotsDict["iphone"] as? [[String: Any]] {
+                    screenshots = iphoneObjs.compactMap { $0["imageURL"] as? String ?? $0["url"] as? String }
+                } else if let iphoneStrings = shotsDict["iphone"] as? [String] {
+                    screenshots = iphoneStrings
+                } else if let ipadObjs = shotsDict["ipad"] as? [[String: Any]] {
+                    screenshots = ipadObjs.compactMap { $0["imageURL"] as? String ?? $0["url"] as? String }
+                } else if let ipadStrings = shotsDict["ipad"] as? [String] {
+                    screenshots = ipadStrings
+                }
             }
+            screenshots = screenshots.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { $0.hasPrefix("http") }
 
             var versions: [StoreAppVersion] = []
             if let rawVersions = appObj["versions"] as? [[String: Any]] {

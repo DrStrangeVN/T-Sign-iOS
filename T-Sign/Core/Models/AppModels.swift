@@ -1,6 +1,55 @@
 // language: Swift, file: AppModels.swift, target: iOS 17+ / Swift 5.9
 
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
+
+// MARK: - Native Haptics Helper
+
+public enum TSignHaptics {
+    @MainActor
+    public static func light() {
+        #if canImport(UIKit)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        #endif
+    }
+
+    @MainActor
+    public static func medium() {
+        #if canImport(UIKit)
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        #endif
+    }
+
+    @MainActor
+    public static func selection() {
+        #if canImport(UIKit)
+        UISelectionFeedbackGenerator().selectionChanged()
+        #endif
+    }
+
+    @MainActor
+    public static func success() {
+        #if canImport(UIKit)
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        #endif
+    }
+
+    @MainActor
+    public static func warning() {
+        #if canImport(UIKit)
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        #endif
+    }
+
+    @MainActor
+    public static func error() {
+        #if canImport(UIKit)
+        UINotificationFeedbackGenerator().notificationOccurred(.error)
+        #endif
+    }
+}
 
 // MARK: - SemVer Utility
 
@@ -50,6 +99,7 @@ public struct RepoSource: Identifiable, Codable, Hashable, Sendable {
     public var appCount: Int
     public var lastRefreshedAt: Date?
     public var lastError: String?
+    public var latencyMs: Int?
 
     public init(
         id: UUID = UUID(),
@@ -61,7 +111,8 @@ public struct RepoSource: Identifiable, Codable, Hashable, Sendable {
         isEnabled: Bool = true,
         appCount: Int = 0,
         lastRefreshedAt: Date? = nil,
-        lastError: String? = nil
+        lastError: String? = nil,
+        latencyMs: Int? = nil
     ) {
         self.id = id
         self.name = name
@@ -73,6 +124,22 @@ public struct RepoSource: Identifiable, Codable, Hashable, Sendable {
         self.appCount = appCount
         self.lastRefreshedAt = lastRefreshedAt
         self.lastError = lastError
+        self.latencyMs = latencyMs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decode(String.self, forKey: .name)
+        url = try c.decode(String.self, forKey: .url)
+        subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle)
+        iconURL = try c.decodeIfPresent(String.self, forKey: .iconURL)
+        category = try c.decodeIfPresent(String.self, forKey: .category) ?? "Community"
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        appCount = try c.decodeIfPresent(Int.self, forKey: .appCount) ?? 0
+        lastRefreshedAt = try c.decodeIfPresent(Date.self, forKey: .lastRefreshedAt)
+        lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
+        latencyMs = try c.decodeIfPresent(Int.self, forKey: .latencyMs)
     }
 }
 
@@ -85,6 +152,17 @@ public struct StoreAppVersion: Identifiable, Codable, Hashable, Sendable {
     public let size: Int64?
     public let minOSVersion: String?
     public let sha256: String?
+}
+
+public struct StoreAppMirror: Identifiable, Codable, Hashable, Sendable {
+    public var id: String { "\(sourceURL)::\(sourceName)" }
+    public let sourceName: String
+    public let sourceURL: String
+    public let versions: [StoreAppVersion]
+
+    public var latestVersion: StoreAppVersion? {
+        versions.first
+    }
 }
 
 public struct StoreApp: Identifiable, Codable, Hashable, Sendable {
@@ -101,6 +179,59 @@ public struct StoreApp: Identifiable, Codable, Hashable, Sendable {
     public let versions: [StoreAppVersion]
     public let sourceName: String
     public let sourceURL: String
+    public let mirrors: [StoreAppMirror]
+
+    public init(
+        name: String,
+        bundleIdentifier: String,
+        developerName: String?,
+        subtitle: String?,
+        localizedDescription: String?,
+        iconURL: String?,
+        tintColor: String?,
+        category: String?,
+        screenshotURLs: [String],
+        versions: [StoreAppVersion],
+        sourceName: String,
+        sourceURL: String,
+        mirrors: [StoreAppMirror] = []
+    ) {
+        self.name = name
+        self.bundleIdentifier = bundleIdentifier
+        self.developerName = developerName
+        self.subtitle = subtitle
+        self.localizedDescription = localizedDescription
+        self.iconURL = iconURL
+        self.tintColor = tintColor
+        self.category = category
+        self.screenshotURLs = screenshotURLs
+        self.versions = versions
+        self.sourceName = sourceName
+        self.sourceURL = sourceURL
+        self.mirrors = mirrors.isEmpty
+            ? [StoreAppMirror(sourceName: sourceName, sourceURL: sourceURL, versions: versions)]
+            : mirrors
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        bundleIdentifier = try c.decode(String.self, forKey: .bundleIdentifier)
+        developerName = try c.decodeIfPresent(String.self, forKey: .developerName)
+        subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle)
+        localizedDescription = try c.decodeIfPresent(String.self, forKey: .localizedDescription)
+        iconURL = try c.decodeIfPresent(String.self, forKey: .iconURL)
+        tintColor = try c.decodeIfPresent(String.self, forKey: .tintColor)
+        category = try c.decodeIfPresent(String.self, forKey: .category)
+        screenshotURLs = try c.decodeIfPresent([String].self, forKey: .screenshotURLs) ?? []
+        versions = try c.decodeIfPresent([StoreAppVersion].self, forKey: .versions) ?? []
+        sourceName = try c.decode(String.self, forKey: .sourceName)
+        sourceURL = try c.decode(String.self, forKey: .sourceURL)
+        let decodedMirrors = try c.decodeIfPresent([StoreAppMirror].self, forKey: .mirrors) ?? []
+        mirrors = decodedMirrors.isEmpty
+            ? [StoreAppMirror(sourceName: sourceName, sourceURL: sourceURL, versions: versions)]
+            : decodedMirrors
+    }
 
     public var latestVersion: StoreAppVersion? {
         versions.first

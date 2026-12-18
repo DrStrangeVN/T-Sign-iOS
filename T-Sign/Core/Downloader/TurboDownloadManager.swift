@@ -3,11 +3,28 @@
 import CryptoKit
 import Foundation
 
+private struct PersistedDownloadRecord: Codable {
+    let id: UUID
+    let title: String
+    let subtitle: String
+    let sourceURL: String
+    let iconURL: String?
+    let bytesReceived: Int64
+    let totalBytes: Int64
+    let autoSignAfterDownload: Bool
+    let hasResumeBlob: Bool
+}
+
 @MainActor
 public final class TurboDownloadManager: NSObject, ObservableObject {
     public static let shared = TurboDownloadManager()
+    public static let backgroundSessionIdentifier = "com.tsign.ios.bgdownload"
 
     @Published public var tasks: [DownloadTaskItem] = []
+
+    /// Invoked by `TSignAppDelegate.application(_:handleEventsForBackgroundURLSession:completionHandler:)`
+    /// so iOS wakes and finishes background downloads cleanly even when suspended.
+    public var backgroundCompletionHandler: (() -> Void)?
 
     private var urlSession: URLSession!
     private var activeDownloadTasks: [Int: URLSessionDownloadTask] = [:]
@@ -17,14 +34,45 @@ public final class TurboDownloadManager: NSObject, ObservableObject {
     private var lastSampleBytes: [UUID: Int64] = [:]
     private var completionHandlers: [UUID: (LocalIPAItem) -> Void] = [:]
 
+    private let resumeDir: URL
+    private let queueStateURL: URL
+
     public override init() {
+        let store = WorkspaceStore.shared
+        self.resumeDir = store.tempDir.appendingPathComponent("download_resume", isDirectory: true)
+        self.queueStateURL = store.rootDir.appendingPathComponent(".state/downloads_queue.json")
+        try? FileManager.default.createDirectory(at: resumeDir, withIntermediateDirectories: true)
+
         super.init()
-        let config = URLSessionConfiguration.default
+
+        let isUnitTest = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        let config: URLSessionConfiguration
+        if isUnitTest {
+            config = URLSessionConfiguration.default
+        } else {
+            config = URLSessionConfiguration.background(withIdentifier: Self.backgroundSessionIdentifier)
+            config.sessionSendsLaunchEvents = true
+            config.isDiscretionary = false
+        }
         config.httpMaximumConnectionsPerHost = 6
         config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 1800
+        config.timeoutIntervalForResource = 3600
         config.allowsCellularAccess = true
         self.urlSession = URLSession(configuration: config, delegate: self, delegateQueue: .main)
+
+        restorePersistedQueue()
+    }
+
+    public var activeTasks: [DownloadTaskItem] {
+        tasks.filter { $0.state == .downloading || $0.state == .queued }
+    }
+
+    public func activeDownload(for urlString: String?) -> DownloadTaskItem? {
+        guard let urlString, !urlString.isEmpty else { return nil }
+        return tasks.first {
+            $0.sourceURL.absoluteString.caseInsensitiveCompare(urlString) == .orderedSame
+                && ($0.state == .downloading || $0.state == .queued || $0.state == .paused)
+        }
     }
 
     public func enqueue(
@@ -39,6 +87,13 @@ public final class TurboDownloadManager: NSObject, ObservableObject {
             if let onImported {
                 completionHandlers[existing.id] = onImported
             }
+            return
+        }
+        if let paused = tasks.first(where: { $0.sourceURL == url && $0.state == .paused }) {
+            if let onImported {
+                completionHandlers[paused.id] = onImported
+            }
+            resume(id: paused.id)
             return
         }
 
@@ -65,15 +120,17 @@ public final class TurboDownloadManager: NSObject, ObservableObject {
         BackgroundKeepAlive.shared.retain(reason: "download-\(id.uuidString)", enabled: WorkspaceStore.shared.keepAliveEnabled)
 
         var req = URLRequest(url: url)
-        req.setValue("T-Sign/2.3 (iOS)", forHTTPHeaderField: "User-Agent")
+        req.setValue("T-Sign/2.4 (iOS)", forHTTPHeaderField: "User-Agent")
         let dlTask = urlSession.downloadTask(with: req)
+        dlTask.taskDescription = id.uuidString
         activeDownloadTasks[dlTask.taskIdentifier] = dlTask
         taskIDMap[dlTask.taskIdentifier] = id
         lastSampleTime[id] = Date()
         lastSampleBytes[id] = 0
         dlTask.resume()
+        persistQueue()
 
-        WorkspaceStore.shared.appendLog("Download", "Bắt đầu tải \(title) từ \(url.host ?? url.absoluteString)", level: .info)
+        WorkspaceStore.shared.appendLog("Download", "Bắt đầu tải nền \(title) từ \(url.host ?? url.absoluteString)", level: .info)
     }
 
     public func pause(id: UUID) {
@@ -83,11 +140,15 @@ public final class TurboDownloadManager: NSObject, ObservableObject {
             Task { @MainActor in
                 if let data {
                     self?.resumeDataMap[id] = data
+                    self?.writeResumeBlob(data, for: id)
                 }
                 if let idx = self?.tasks.firstIndex(where: { $0.id == id }) {
                     self?.tasks[idx].state = .paused
                     self?.tasks[idx].bytesPerSecond = 0
                 }
+                self?.activeDownloadTasks.removeValue(forKey: pair.key)
+                self?.taskIDMap.removeValue(forKey: pair.key)
+                self?.persistQueue()
                 BackgroundKeepAlive.shared.release(reason: "download-\(id.uuidString)")
             }
         }
@@ -100,16 +161,21 @@ public final class TurboDownloadManager: NSObject, ObservableObject {
         BackgroundKeepAlive.shared.retain(reason: "download-\(id.uuidString)", enabled: WorkspaceStore.shared.keepAliveEnabled)
 
         let dlTask: URLSessionDownloadTask
-        if let resumeData = resumeDataMap.removeValue(forKey: id) {
+        if let resumeData = resumeDataMap.removeValue(forKey: id) ?? readResumeBlob(for: id) {
+            removeResumeBlob(for: id)
             dlTask = urlSession.downloadTask(withResumeData: resumeData)
         } else {
-            dlTask = urlSession.downloadTask(with: tasks[idx].sourceURL)
+            var req = URLRequest(url: tasks[idx].sourceURL)
+            req.setValue("T-Sign/2.4 (iOS)", forHTTPHeaderField: "User-Agent")
+            dlTask = urlSession.downloadTask(with: req)
         }
+        dlTask.taskDescription = id.uuidString
         activeDownloadTasks[dlTask.taskIdentifier] = dlTask
         taskIDMap[dlTask.taskIdentifier] = id
         lastSampleTime[id] = Date()
         lastSampleBytes[id] = tasks[idx].bytesReceived
         dlTask.resume()
+        persistQueue()
     }
 
     public func cancel(id: UUID) {
@@ -120,17 +186,109 @@ public final class TurboDownloadManager: NSObject, ObservableObject {
             taskIDMap.removeValue(forKey: pair.key)
         }
         resumeDataMap.removeValue(forKey: id)
+        removeResumeBlob(for: id)
         completionHandlers.removeValue(forKey: id)
         tasks.removeAll { $0.id == id }
+        persistQueue()
         BackgroundKeepAlive.shared.release(reason: "download-\(id.uuidString)")
     }
 
     public func clearCompleted() {
         tasks.removeAll { $0.state == .completed || $0.state == .failed }
+        persistQueue()
+    }
+
+    // MARK: - Persistence & Background Reconnect
+
+    private func resumeBlobURL(for id: UUID) -> URL {
+        resumeDir.appendingPathComponent("\(id.uuidString).resume")
+    }
+
+    private func writeResumeBlob(_ data: Data, for id: UUID) {
+        try? data.write(to: resumeBlobURL(for: id), options: .atomic)
+    }
+
+    private func readResumeBlob(for id: UUID) -> Data? {
+        try? Data(contentsOf: resumeBlobURL(for: id))
+    }
+
+    private func removeResumeBlob(for id: UUID) {
+        try? FileManager.default.removeItem(at: resumeBlobURL(for: id))
+    }
+
+    private func persistQueue() {
+        let records = tasks
+            .filter { $0.state == .downloading || $0.state == .queued || $0.state == .paused }
+            .map { item in
+                PersistedDownloadRecord(
+                    id: item.id,
+                    title: item.title,
+                    subtitle: item.subtitle,
+                    sourceURL: item.sourceURL.absoluteString,
+                    iconURL: item.iconURL,
+                    bytesReceived: item.bytesReceived,
+                    totalBytes: item.totalBytes,
+                    autoSignAfterDownload: item.autoSignAfterDownload,
+                    hasResumeBlob: resumeDataMap[item.id] != nil || FileManager.default.fileExists(atPath: resumeBlobURL(for: item.id).path)
+                )
+            }
+        if let data = try? JSONEncoder().encode(records) {
+            try? data.write(to: queueStateURL, options: .atomic)
+        }
+    }
+
+    private func restorePersistedQueue() {
+        guard let data = try? Data(contentsOf: queueStateURL),
+              let records = try? JSONDecoder().decode([PersistedDownloadRecord].self, from: data),
+              !records.isEmpty else { return }
+
+        var restored: [DownloadTaskItem] = []
+        for rec in records {
+            guard let url = URL(string: rec.sourceURL) else { continue }
+            restored.append(DownloadTaskItem(
+                id: rec.id,
+                title: rec.title,
+                subtitle: rec.subtitle,
+                sourceURL: url,
+                iconURL: rec.iconURL,
+                state: .paused,
+                bytesReceived: rec.bytesReceived,
+                totalBytes: rec.totalBytes,
+                bytesPerSecond: 0,
+                errorMessage: nil,
+                autoSignAfterDownload: rec.autoSignAfterDownload,
+                destinationURL: nil
+            ))
+        }
+        tasks = restored
+
+        // Re-attach any background download tasks still running in URLSession daemon
+        urlSession.getTasksWithCompletionHandler { [weak self] _, _, downloadTasks in
+            Task { @MainActor in
+                guard let self else { return }
+                for dlTask in downloadTasks {
+                    if let desc = dlTask.taskDescription,
+                       let uuid = UUID(uuidString: desc),
+                       let idx = self.tasks.firstIndex(where: { $0.id == uuid }) {
+                        self.activeDownloadTasks[dlTask.taskIdentifier] = dlTask
+                        self.taskIDMap[dlTask.taskIdentifier] = uuid
+                        self.tasks[idx].state = (dlTask.state == .running) ? .downloading : .paused
+                    }
+                }
+            }
+        }
     }
 }
 
 extension TurboDownloadManager: URLSessionDownloadDelegate {
+    nonisolated public func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        Task { @MainActor in
+            let handler = backgroundCompletionHandler
+            backgroundCompletionHandler = nil
+            handler?()
+        }
+    }
+
     nonisolated public func urlSession(
         _ session: URLSession,
         downloadTask: URLSessionDownloadTask,
@@ -138,9 +296,16 @@ extension TurboDownloadManager: URLSessionDownloadDelegate {
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
+        let taskKey = downloadTask.taskIdentifier
+        let taskDesc = downloadTask.taskDescription
         Task { @MainActor in
-            guard let id = taskIDMap[downloadTask.taskIdentifier],
+            let resolvedID = taskIDMap[taskKey] ?? taskDesc.flatMap(UUID.init)
+            guard let id = resolvedID,
                   let idx = tasks.firstIndex(where: { $0.id == id }) else { return }
+            if taskIDMap[taskKey] == nil {
+                taskIDMap[taskKey] = id
+                activeDownloadTasks[taskKey] = downloadTask
+            }
 
             let now = Date()
             let prevTime = lastSampleTime[id] ?? now
@@ -174,10 +339,12 @@ extension TurboDownloadManager: URLSessionDownloadDelegate {
         }
 
         let taskKey = downloadTask.taskIdentifier
+        let taskDesc = downloadTask.taskDescription
         let httpStatus = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 200
         let suggestedFilename = downloadTask.response?.suggestedFilename
         Task { @MainActor in
-            guard let id = taskIDMap[taskKey],
+            let resolvedID = taskIDMap[taskKey] ?? taskDesc.flatMap(UUID.init)
+            guard let id = resolvedID,
                   let idx = tasks.firstIndex(where: { $0.id == id }) else {
                 try? fm.removeItem(at: tempCopy)
                 return
@@ -192,6 +359,8 @@ extension TurboDownloadManager: URLSessionDownloadDelegate {
             defer {
                 activeDownloadTasks.removeValue(forKey: taskKey)
                 taskIDMap.removeValue(forKey: taskKey)
+                removeResumeBlob(for: id)
+                persistQueue()
                 BackgroundKeepAlive.shared.release(reason: "download-\(id.uuidString)")
             }
 
@@ -227,6 +396,7 @@ extension TurboDownloadManager: URLSessionDownloadDelegate {
                         tasks[liveIdx].bytesPerSecond = 0
                         tasks[liveIdx].destinationURL = tweakDest
                     }
+                    TSignHaptics.success()
                     store.appendLog("Download", "Đã tải Tweak \(destName) vào Kho Tweak", level: .success)
                 } else if detectedExt == "zip" || detectedExt == "ksign" || detectedExt == "esigncert" {
                     do {
@@ -236,6 +406,7 @@ extension TurboDownloadManager: URLSessionDownloadDelegate {
                             tasks[liveIdx].state = .completed
                             tasks[liveIdx].bytesPerSecond = 0
                         }
+                        TSignHaptics.success()
                         store.appendLog("Download", "Đã tải & nhập chứng chỉ \(cert.name)", level: .success)
                     } catch CertImportError.passwordRequiredForPack(let p12URL, let provURL) {
                         try? fm.removeItem(at: p12URL)
@@ -272,6 +443,7 @@ extension TurboDownloadManager: URLSessionDownloadDelegate {
                         tasks[liveIdx].bytesPerSecond = 0
                         tasks[liveIdx].destinationURL = store.ipaURL(for: imported)
                     }
+                    TSignHaptics.success()
                     store.appendLog("Download", "Tải & nhập thành công \(imported.displayName) (\(imported.formattedSize))", level: .success)
 
                     let handler = completionHandlers.removeValue(forKey: id)
@@ -283,6 +455,7 @@ extension TurboDownloadManager: URLSessionDownloadDelegate {
                     tasks[liveIdx].state = .failed
                     tasks[liveIdx].errorMessage = error.localizedDescription
                 }
+                TSignHaptics.error()
                 store.appendLog("Download", "Lỗi nhập \(taskTitle): \(error.localizedDescription)", level: .error)
             }
         }
@@ -299,15 +472,25 @@ extension TurboDownloadManager: URLSessionDownloadDelegate {
             return
         }
         let taskKey = task.taskIdentifier
+        let taskDesc = task.taskDescription
+        let resumeBlob = nsErr.userInfo[NSURLSessionDownloadTaskResumeData] as? Data
         Task { @MainActor in
-            guard let id = taskIDMap[taskKey],
+            let resolvedID = taskIDMap[taskKey] ?? taskDesc.flatMap(UUID.init)
+            guard let id = resolvedID,
                   let idx = tasks.firstIndex(where: { $0.id == id }) else { return }
-            tasks[idx].state = .failed
+            if let resumeBlob {
+                resumeDataMap[id] = resumeBlob
+                writeResumeBlob(resumeBlob, for: id)
+                tasks[idx].state = .paused
+            } else {
+                tasks[idx].state = .failed
+            }
             tasks[idx].bytesPerSecond = 0
             tasks[idx].errorMessage = error.localizedDescription
             WorkspaceStore.shared.appendLog("Download", "Lỗi tải \(tasks[idx].title): \(error.localizedDescription)", level: .error)
             activeDownloadTasks.removeValue(forKey: taskKey)
             taskIDMap.removeValue(forKey: taskKey)
+            persistQueue()
             BackgroundKeepAlive.shared.release(reason: "download-\(id.uuidString)")
         }
     }

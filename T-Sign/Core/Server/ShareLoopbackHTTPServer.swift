@@ -13,6 +13,7 @@ public enum IncomingDeepLink: Equatable, Sendable {
     case shareImport(port: UInt16, token: String, mode: IncomingShareMode, expectedCount: Int)
     case openURL(targetURL: URL, mode: IncomingShareMode)
     case addSource(rawSourceURL: String)
+    case importSources(rawData: String)
 }
 
 public enum ShareDeepLinkParser {
@@ -49,6 +50,16 @@ public enum ShareDeepLinkParser {
             }
             let mode = query("mode").flatMap { IncomingShareMode(rawValue: $0.lowercased()) } ?? .install
             return .openURL(targetURL: targetURL, mode: mode)
+        }
+
+        if host == "import-sources" {
+            if let dataParam = query("data"), !dataParam.isEmpty {
+                return .importSources(rawData: dataParam)
+            }
+            if let urlsParam = query("urls"), !urlsParam.isEmpty {
+                return .importSources(rawData: urlsParam)
+            }
+            return nil
         }
 
         if let sourceParam = query("url"), !sourceParam.isEmpty {

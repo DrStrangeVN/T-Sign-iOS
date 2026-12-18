@@ -12,9 +12,11 @@ struct ToolsView: View {
     @State private var showWiFiSheet: Bool = false
     @State private var showWebBrowser: Bool = false
     @State private var showTweakVault: Bool = false
+    @State private var showAntiRevokeDNS: Bool = false
     @State private var showSigningDefaults: Bool = false
     @State private var showLogs: Bool = false
     @State private var showStorageManager: Bool = false
+    @State private var isRestoringBackup: Bool = false
     @State private var pickerRequest: DocumentPickerSheetRequest?
     @State private var shareBackupURL: URL?
     @State private var alertMessage: String?
@@ -31,44 +33,13 @@ struct ToolsView: View {
                     VStack(alignment: .leading, spacing: 18) {
                         otaUpdaterSection
 
+                        bentoQuickToolsGrid
+
                         TAppIOSGroupedSection(
-                            title: L10n.t("Công cụ & Tiện ích", "Tools & Utilities", lang: store.language),
+                            title: L10n.t("Cấu hình ký & Chẩn đoán", "Signing Config & Diagnostics", lang: store.language),
                             palette: palette
                         ) {
                             VStack(spacing: 0) {
-                                Button { showWiFiSheet = true } label: {
-                                    TAppIOSSettingsRow(
-                                        icon: "wifi",
-                                        iconColor: palette.accent,
-                                        title: "Wi-Fi Uploader",
-                                        subtitle: wifiServer.isRunning ? wifiServer.serverURLString : L10n.t("Kéo thả IPA từ máy tính qua LAN", "Transfer IPA/deb over LAN browser", lang: store.language),
-                                        palette: palette
-                                    )
-                                }
-                                .buttonStyle(.plain)
-
-                                Button { showWebBrowser = true } label: {
-                                    TAppIOSSettingsRow(
-                                        icon: "safari.fill",
-                                        iconColor: Color(tAppHex: 0x0EA5E9),
-                                        title: L10n.t("Trình duyệt Bắt IPA", "IPA Sniffer Browser", lang: store.language),
-                                        subtitle: L10n.t("Tự bắt link .ipa / .zip / .p12 trên web", "Auto-sniff .ipa / .zip / .p12 downloads", lang: store.language),
-                                        palette: palette
-                                    )
-                                }
-                                .buttonStyle(.plain)
-
-                                Button { showTweakVault = true } label: {
-                                    TAppIOSSettingsRow(
-                                        icon: "puzzlepiece.extension.fill",
-                                        iconColor: Color(tAppHex: 0x3D68FF),
-                                        title: L10n.t("Kho Tweak (.dylib / .deb)", "Tweak Vault (.dylib / .deb)", lang: store.language),
-                                        subtitle: "\(store.tweaks.count) " + L10n.t("tweak sẵn sàng nhúng", "tweaks ready", lang: store.language),
-                                        palette: palette
-                                    )
-                                }
-                                .buttonStyle(.plain)
-
                                 Button { showSigningDefaults = true } label: {
                                     TAppIOSSettingsRow(
                                         icon: "slider.horizontal.3",
@@ -86,6 +57,20 @@ struct ToolsView: View {
                                         iconColor: Color(tAppHex: 0x10B981),
                                         title: L10n.t("Nhật ký Ký (Logs)", "Console Logs", lang: store.language),
                                         subtitle: "\(store.logs.count) " + L10n.t("sự kiện", "events", lang: store.language),
+                                        palette: palette
+                                    )
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    TSignHaptics.light()
+                                    NotificationCenter.default.post(name: .tsignShowOnboarding, object: nil)
+                                } label: {
+                                    TAppIOSSettingsRow(
+                                        icon: "sparkles",
+                                        iconColor: palette.accent,
+                                        title: L10n.t("Xem lại hướng dẫn nhanh", "Replay Quick Onboarding", lang: store.language),
+                                        subtitle: L10n.t("3 bước thiết lập Chứng chỉ, OTA & Kho nguồn", "3-step guide for Certs, OTA & Repos", lang: store.language),
                                         palette: palette,
                                         showDivider: false
                                     )
@@ -296,6 +281,7 @@ struct ToolsView: View {
                                 Button {
                                     do {
                                         shareBackupURL = try store.exportWorkspaceBackup()
+                                        TSignHaptics.success()
                                     } catch {
                                         alertMessage = error.localizedDescription
                                     }
@@ -309,6 +295,54 @@ struct ToolsView: View {
                                     )
                                 }
                                 .buttonStyle(.plain)
+
+                                Button {
+                                    pickerRequest = DocumentPickerSheetRequest(
+                                        allowedTypes: [UTType.zip, UTType.archive, UTType.data],
+                                        allowsMultipleSelection: false
+                                    ) { urls in
+                                        guard let url = urls.first else { return }
+                                        let localCopy = TSignDocumentPicker.copyToTempSandbox(url, tempDir: store.tempDir)
+                                        isRestoringBackup = true
+                                        Task {
+                                            defer {
+                                                try? FileManager.default.removeItem(at: localCopy)
+                                                isRestoringBackup = false
+                                            }
+                                            do {
+                                                let summary = try await store.importWorkspaceBackupAsync(from: localCopy)
+                                                TSignHaptics.success()
+                                                workspaceSizeBytes = await store.totalWorkspaceSizeAsync()
+                                                alertMessage = L10n.t(
+                                                    "Khôi phục thành công: \(summary.restoredCertificates) chứng chỉ, \(summary.restoredTweaks) tweak, \(summary.restoredSources) nguồn và \(summary.restoredPresets) mẫu ký.",
+                                                    "Restored \(summary.restoredCertificates) cert(s), \(summary.restoredTweaks) tweak(s), \(summary.restoredSources) source(s), and \(summary.restoredPresets) preset(s).",
+                                                    lang: store.language
+                                                )
+                                            } catch {
+                                                TSignHaptics.error()
+                                                alertMessage = error.localizedDescription
+                                            }
+                                        }
+                                    }
+                                } label: {
+                                    TAppIOSSettingsRow(
+                                        icon: "arrow.counterclockwise.circle.fill",
+                                        iconColor: Color(tAppHex: 0x10B981),
+                                        title: L10n.t("Khôi phục từ sao lưu (.zip)", "Restore from Backup (.zip)", lang: store.language),
+                                        subtitle: isRestoringBackup
+                                            ? L10n.t("Đang giải nén & khôi phục...", "Restoring archive...", lang: store.language)
+                                            : L10n.t("Nhập lại chứng chỉ, Tweak, nguồn & preset", "Import certs, tweaks, sources & presets", lang: store.language),
+                                        palette: palette
+                                    ) {
+                                        if isRestoringBackup {
+                                            ProgressView().tint(palette.accent)
+                                        } else {
+                                            TAppIOSChevronCircle(palette: palette)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(isRestoringBackup)
 
                                 Button {
                                     let reclaimed = store.clearTempAndDownloadsCache()
@@ -366,6 +400,7 @@ struct ToolsView: View {
             .sheet(isPresented: $showWiFiSheet) { WiFiUploaderSheet() }
             .sheet(isPresented: $showWebBrowser) { WebSnifferBrowserView() }
             .sheet(isPresented: $showTweakVault) { TweakVaultView() }
+            .sheet(isPresented: $showAntiRevokeDNS) { AntiRevokeDNSSheet() }
             .sheet(isPresented: $showSigningDefaults) { SigningDefaultsSheet() }
             .sheet(isPresented: $showLogs) { ConsoleLogsView() }
             .sheet(isPresented: $showStorageManager) { StorageManagerSheet() }
@@ -383,6 +418,68 @@ struct ToolsView: View {
             } message: {
                 Text(alertMessage ?? "")
             }
+        }
+    }
+
+    private var bentoQuickToolsGrid: some View {
+        let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+        return LazyVGrid(columns: columns, spacing: 12) {
+            Button {
+                TSignHaptics.light()
+                showWiFiSheet = true
+            } label: {
+                TAppIOSBentoShortcutCard(
+                    title: "Wi-Fi Upload",
+                    subtitle: wifiServer.isRunning ? wifiServer.serverURLString : L10n.t("Chuyển file LAN", "LAN Transfer", lang: store.language),
+                    statusActive: wifiServer.isRunning,
+                    palette: palette
+                ) {
+                    BentoSolidVectorGlyph(systemName: "wifi", topColor: palette.accent, bottomColor: Color(tAppHex: 0x0EA5E9))
+                }
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                TSignHaptics.light()
+                showWebBrowser = true
+            } label: {
+                TAppIOSBentoShortcutCard(
+                    title: L10n.t("Bắt IPA Web", "Web Sniffer", lang: store.language),
+                    subtitle: L10n.t("Safari tải trực tiếp", "Auto-sniff links", lang: store.language),
+                    palette: palette
+                ) {
+                    BentoSolidVectorGlyph(systemName: "safari.fill", topColor: Color(tAppHex: 0x0EA5E9), bottomColor: Color(tAppHex: 0x3D68FF))
+                }
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                TSignHaptics.light()
+                showTweakVault = true
+            } label: {
+                TAppIOSBentoShortcutCard(
+                    title: L10n.t("Kho Tweak", "Tweak Vault", lang: store.language),
+                    subtitle: "\(store.tweaks.count) .deb/.dylib",
+                    palette: palette
+                ) {
+                    BentoSolidVectorGlyph(systemName: "puzzlepiece.extension.fill", topColor: Color(tAppHex: 0x3D68FF), bottomColor: Color(tAppHex: 0x8B5CF6))
+                }
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                TSignHaptics.light()
+                showAntiRevokeDNS = true
+            } label: {
+                TAppIOSBentoShortcutCard(
+                    title: L10n.t("DNS Anti-Revoke", "Anti-Revoke DNS", lang: store.language),
+                    subtitle: L10n.t("Cài .mobileconfig", "Block OCSP/PPQ", lang: store.language),
+                    palette: palette
+                ) {
+                    BentoSolidVectorGlyph(systemName: "shield.lefthalf.filled.badge.checkmark", topColor: Color(tAppHex: 0x10B981), bottomColor: Color(tAppHex: 0x06B6D4))
+                }
+            }
+            .buttonStyle(.plain)
         }
     }
 

@@ -34,6 +34,12 @@ struct SigningStudioSheet: View {
         }
     }
 
+    enum StudioMode: Int, CaseIterable {
+        case quick = 0
+        case expert = 1
+    }
+
+    @State private var studioMode: StudioMode = .quick
     @State private var activeTab: StudioTab = .basic
     @State private var options = SigningOptions()
     @State private var selectedCertID: UUID?
@@ -69,30 +75,48 @@ struct SigningStudioSheet: View {
                     VStack(alignment: .leading, spacing: 18) {
                         appHeaderCard
 
-                        studioTabStrip
+                        Picker("", selection: $studioMode) {
+                            Text(L10n.t("Nhanh (Cơ bản)", "Quick Mode", lang: store.language)).tag(StudioMode.quick)
+                            Text(L10n.t("Chuyên gia (4 tab)", "Expert Mode", lang: store.language)).tag(StudioMode.expert)
+                        }
+                        .pickerStyle(.segmented)
+                        .onChange(of: studioMode) { _, _ in
+                            TSignHaptics.selection()
+                        }
 
-                        switch activeTab {
-                        case .basic:
+                        if studioMode == .quick {
                             certificateSection
                             identitySection
-                            compressionSection
-                            if !store.presets.isEmpty { presetsSection }
-                        case .plist:
-                            capabilitiesSection
-                            appearanceSection
-                            urlSchemesSection
-                            customPlistSection
-                        case .binaries:
-                            machOSummaryCard
-                            plugInsSection
-                            frameworksAndExportSection
-                            tweakInjectionSection
-                            if !item.dylibs.isEmpty || !(inspection?.linkedDylibs.isEmpty ?? true) {
-                                existingDylibsSection
+                            if !store.tweaks.isEmpty {
+                                tweakInjectionSection
                             }
-                        case .advanced:
-                            entitlementsOverrideSection
-                            extraSigningFlagsSection
+                            if !store.presets.isEmpty { presetsSection }
+                        } else {
+                            studioTabStrip
+
+                            switch activeTab {
+                            case .basic:
+                                certificateSection
+                                identitySection
+                                compressionSection
+                                if !store.presets.isEmpty { presetsSection }
+                            case .plist:
+                                capabilitiesSection
+                                appearanceSection
+                                urlSchemesSection
+                                customPlistSection
+                            case .binaries:
+                                machOSummaryCard
+                                plugInsSection
+                                frameworksAndExportSection
+                                tweakInjectionSection
+                                if !item.dylibs.isEmpty || !(inspection?.linkedDylibs.isEmpty ?? true) {
+                                    existingDylibsSection
+                                }
+                            case .advanced:
+                                entitlementsOverrideSection
+                                extraSigningFlagsSection
+                            }
                         }
 
                         if signer.isSigning {
@@ -373,6 +397,11 @@ struct SigningStudioSheet: View {
                 )
                 divider
                 toggleRow(L10n.t("Bảo vệ PPQ tự động", "Auto PPQ Protection", lang: store.language), binding: $options.ppqProtection)
+                Text(L10n.t("PPQ tự thêm hậu tố ngẫu nhiên vào Bundle ID để tránh trùng App ID trên máy chủ Apple khi dùng chứng chỉ chung.", "PPQ appends a unique suffix to Bundle ID to avoid Apple server App ID collisions on shared certs.", lang: store.language))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(palette.secondaryText)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 12)
             }
         }
     }
@@ -912,6 +941,11 @@ struct SigningStudioSheet: View {
         ) {
             VStack(spacing: 0) {
                 toggleRow(L10n.t("Gộp Entitlements (Giữ Keychain Access Groups)", "Merge Binary Entitlements (Keychain Fix)", lang: store.language), binding: $options.mergeEntitlements)
+                Text(L10n.t("Giữ quyền Keychain & App Groups gốc từ file binary khi ký lại — giúp fix lỗi mất đăng nhập hoặc crash trên ứng dụng mod.", "Preserves compatible Keychain & App Group entitlements from the original binary to prevent login crashes.", lang: store.language))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(palette.secondaryText)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
                 divider
                 toggleRow(L10n.t("Sửa lỗi slice arm64e (Chống crash iOS 26+)", "Fixup arm64e FAT Slices (iOS 26+)", lang: store.language), binding: $options.fixupARM64eSlices)
                 divider
@@ -1071,9 +1105,11 @@ struct SigningStudioSheet: View {
         Task {
             do {
                 let signed = try await signer.signIPA(item: item, certificate: cert, options: options, store: store)
+                TSignHaptics.success()
                 dismiss()
                 onSigned(signed)
             } catch {
+                TSignHaptics.error()
                 errorMessage = error.localizedDescription
             }
         }

@@ -1,0 +1,52 @@
+{
+  "repos": [
+    {
+      "name": "PoomSmart Repo",
+      "baseURL": "https://poomsmart.github.io/repo/",
+      "packagesURL": "https://poomsmart.github.io/repo/Packages.gz",
+      "description": "YouPiP, YTUHD, YouQuality, ReturnYouTubeDislike & media tweaks"
+    },
+    {
+      "name": "Paisseon (Satella)",
+      "baseURL": "https://paisseon.github.io/",
+      "packagesURL": "https://paisseon.github.io/Packages",
+      "description": "Satella, SatellaJailed & lightweight runtime tweaks"
+    },
+    {
+      "name": "CyPwn Tweak Repo",
+      "baseURL": "https://repo.cypwn.xyz/",
+      "packagesURL": "https://repo.cypwn.xyz/Packages.gz",
+      "description": "Curated sideload-ready .deb tweaks & utilities"
+    },
+    {
+      "name": "ElleKit Official",
+      "baseURL": "https://ellekit.space/",
+      "packagesURL": "https://ellekit.space/Packages",
+      "description": "ElleKit injection runtime & substrate libraries"
+    },
+    {
+      "name": "SparkDev Repo",
+      "baseURL": "https://sparkdev.me/",
+      "packagesURL": "https://sparkdev.me/Packages.gz",
+      "description": "Popular UI & system utility tweaks"
+    },
+    {
+      "name": "Alias20 Repo",
+      "baseURL": "https://alias20.gitlab.io/apt/",
+      "packagesURL": "https://alias20.gitlab.io/apt/Packages",
+      "description": "App customization & utility .deb packages"
+    },
+    {
+      "name": "Havoc Repo",
+      "baseURL": "https://havoc.app/",
+      "packagesURL": "https://havoc.app/Packages.gz",
+      "description": "Large modern curated iOS tweak repository"
+    },
+    {
+      "name": "Chariz Repo",
+      "baseURL": "https://repo.chariz.com/",
+      "packagesURL": "https://repo.chariz.com/Packages",
+      "description": "Classic developer tools & tweak packages"
+    }
+  ]
+}

@@ -35,6 +35,7 @@ targets:
           - "Resources/Assets.xcassets"
       - path: T-Sign/Resources/Assets.xcassets
       - path: T-Sign/Resources/DefaultSources.json
+      - path: T-Sign/Resources/DefaultTweakRepos.json
       - path: T-Sign/Resources/backloop.p12
       - path: T-Sign/Resources/backloop_domain.txt
       - path: T-Sign/Resources/TSignDefault@2x.png
@@ -50,8 +51,8 @@ targets:
         INFOPLIST_FILE: T-Sign/Resources/Info.plist
         PRODUCT_BUNDLE_IDENTIFIER: com.tsign.ios
         PRODUCT_NAME: T-Sign
-        MARKETING_VERSION: "2.3.0"
-        CURRENT_PROJECT_VERSION: "6"
+        MARKETING_VERSION: "2.4.0"
+        CURRENT_PROJECT_VERSION: "7"
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGN_IDENTITY: ""
@@ -63,6 +64,7 @@ targets:
         product: OpenSSL
       - package: ZIPFoundation
         product: ZIPFoundation
+      - sdk: libz.tbd
       - target: TSignShareExtension
         embed: true
         codeSign: false
@@ -82,8 +84,8 @@ targets:
         INFOPLIST_FILE: TSignShareExtension/Info.plist
         PRODUCT_BUNDLE_IDENTIFIER: com.tsign.ios.ShareExtension
         PRODUCT_NAME: TSignShareExtension
-        MARKETING_VERSION: "2.3.0"
-        CURRENT_PROJECT_VERSION: "6"
+        MARKETING_VERSION: "2.4.0"
+        CURRENT_PROJECT_VERSION: "7"
         TARGETED_DEVICE_FAMILY: "1,2"
         APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES
@@ -103,3 +105,4 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
     dependencies:
       - target: T-Sign
+      - sdk: libz.tbd

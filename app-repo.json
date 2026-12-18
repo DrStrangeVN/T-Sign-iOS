@@ -11,11 +11,20 @@
       "bundleIdentifier": "com.tsign.ios",
       "developerName": "T-Sign Team",
       "subtitle": "Pro On-Device IPA Signer, Repo Hub & OTA Installer",
-      "localizedDescription": "T-Sign v2.3.0 upgrades the entire signing & OTA stack: patched vendored Zsign fixing embedded.mobileprovision stripping & nil-callback crashes, Semi-Local HTTP OTA (default, zero TLS expiry issues) + fixed Local HTTPS loopback host & full HTTP HEAD/Range support, Mach-O arm64e slice fixup + SDK 26 Liquid Glass patching + Entitlements Merging, PlugIns/.lproj Bundle ID sync, .bundle tweak & .appex injection, streaming Wi-Fi Uploader & URLSessionDownloadDelegate Self-OTA with SHA-256 verification and 3 update strategies, progressive multi-source syncing, and AppIconCache.",
+      "localizedDescription": "T-Sign v2.4.0 elevates the entire library, engine, and borderless iOS experience: 25 verified IPA repos (24 enabled + opt-in AppTesters 10,900+ Mega Repo), 8 live APT Tweak repos (.deb/.dylib) with native gzip/Packages parser, 1-tap Anti-Revoke DNS (.mobileconfig DoH & local OCSP/PPQ blackhole installer), true background URLSession downloads with persistent queue/resume, Workspace Backup Import/Restore, Multi-Source Mirror Grouping & Switcher, App Store-grade App Detail with cached zoomable screenshots, Floating Live Task Pill, 3-step Onboarding, Quick/Expert Signing Studio, native swipe actions with haptics, LiveContainer/SideStore handoff, Source Bundle QR share, and 2x2 Bento Quick-Tools.",
       "iconURL": "https://raw.githubusercontent.com/DrStrangeVN/T-Sign-iOS/main/T-Sign/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
       "tintColor": "#06B6D4",
       "category": "utilities",
       "versions": [
+        {
+          "version": "2.4.0",
+          "date": "2026-12-18",
+          "localizedDescription": "Mở rộng lên 25 nguồn IPA sống (24 bật sẵn + mở khoá 1 chạm AppTesters 10.900+ app) và 8 Kho Tweak APT (.deb/.dylib) có giải nén gzip cục bộ; thêm trình tạo & cài 1 chạm cấu hình DNS Anti-Revoke (.mobileconfig chặn OCSP/PPQ); nâng cấp trình tải nền URLSession thật có lưu hàng đợi & resume; bổ sung Khôi phục sao lưu Workspace (.zip), gộp Mirror đa nguồn + chuyển nguồn tải trực tiếp, trang Chi tiết App chuẩn App Store (thư viện ảnh zoom + lịch sử phiên bản đầy đủ + chuyển sang LiveContainer/SideStore), Floating Live Task Pill nổi trên tab bar, Onboarding 3 bước, Studio Ký chế độ Nhanh/Chuyên gia, thao tác vuốt + phản hồi xúc giác Haptics, chia sẻ bộ nguồn bằng mã QR, đo độ trễ nguồn và lưới công cụ Bento 2x2.",
+          "downloadURL": "https://github.com/DrStrangeVN/T-Sign-iOS/releases/download/v2.4.0/T-Sign-2.4.0.ipa",
+          "size": 9380926,
+          "sha256": "2b423941f8b18325c64850c574d155c3a8e2f717a473e959420a1002e9fe1da3",
+          "minOSVersion": "17.0"
+        },
         {
           "version": "2.3.0",
           "date": "2026-12-17",
@@ -69,6 +78,14 @@
     }
   ],
   "news": [
+    {
+      "identifier": "tsign-v24-release",
+      "title": "T-Sign v2.4.0 — 25 Kho IPA, 8 Kho Tweak APT, Anti-Revoke DNS & Giao Diện Đẳng Cấp App Store",
+      "caption": "Nâng cấp toàn diện: 25 kho IPA sống + 8 kho Tweak APT (.deb), cài 1 chạm DNS Anti-Revoke (.mobileconfig), tải nền URLSession có lưu resume, khôi phục sao lưu Workspace (.zip), gộp Mirror đa nguồn, trang Chi tiết App có ảnh chụp zoom + chuyển LiveContainer/SideStore, Floating Live Task Pill, Onboarding 3 bước và Bento Tools 2x2.",
+      "date": "2026-12-18",
+      "url": "https://github.com/DrStrangeVN/T-Sign-iOS/releases/tag/v2.4.0",
+      "appID": "com.tsign.ios"
+    },
     {
       "identifier": "tsign-v23-release",
       "title": "T-Sign v2.3.0 — Vá tận gốc lỗi cài IPA, Semi-Local OTA & Hiệu năng toàn diện",

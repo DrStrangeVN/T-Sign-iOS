@@ -6,6 +6,7 @@ import Security
 import UIKit
 import UniformTypeIdentifiers
 import XCTest
+import zlib
 @testable import T_Sign
 
 final class TSignCoreTests: XCTestCase {
@@ -1615,5 +1616,250 @@ final class TSignCoreTests: XCTestCase {
         defer { try? fm.removeItem(at: copied) }
         XCTAssertTrue(fm.fileExists(atPath: copied.path))
         XCTAssertTrue(copied.path.hasPrefix(isolatedStore.tempDir.path))
+    }
+
+    // MARK: - v2.4.0 Feature Verification Tests
+
+    func testAPTPackagesParserPlainGzipDedupAndJSONFeed() throws {
+        let packagesText = """
+        Package: com.poomsmart.youpip
+        Name: YouPiP
+        Version: 1.8.0
+        Section: Tweaks
+        Author: PoomSmart
+        Description: Native Picture in Picture for YouTube
+         Supports iOS 17+
+        Size: 52400
+        Filename: ./debs/youpip_1.8.0.deb
+
+        Package: com.poomsmart.youpip
+        Name: YouPiP
+        Version: 1.9.2
+        Section: Tweaks
+        Author: PoomSmart
+        Description: Native Picture in Picture for YouTube (Updated)
+        Size: 61200
+        Filename: debs/youpip_1.9.2.deb
+
+        Package: com.example.abs
+        Name: DirectTweak
+        Version: 2.0
+        Filename: https://cdn.example.com/direct.deb
+        """
+
+        let parsed = APTPackagesParser.parse(text: packagesText, repoName: "PoomSmart", baseURL: "https://poomsmart.github.io/repo")
+        XCTAssertEqual(parsed.count, 2)
+
+        let youpip = try XCTUnwrap(parsed.first(where: { $0.packageID == "com.poomsmart.youpip" }))
+        XCTAssertEqual(youpip.version, "1.9.2", "Expected newer SemVer stanza to supersede older duplicate")
+        XCTAssertEqual(youpip.downloadURL, "https://poomsmart.github.io/repo/debs/youpip_1.9.2.deb")
+        XCTAssertEqual(youpip.size, 61200)
+
+        let absPkg = try XCTUnwrap(parsed.first(where: { $0.packageID == "com.example.abs" }))
+        XCTAssertEqual(absPkg.downloadURL, "https://cdn.example.com/direct.deb")
+
+        // Real gzip round-trip using zlib deflate
+        let plainData = Data(packagesText.utf8)
+        var z = z_stream()
+        XCTAssertEqual(deflateInit2_(&z, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 16 + MAX_WBITS, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)), Z_OK)
+        defer { deflateEnd(&z) }
+        var gzData = Data(count: plainData.count + 256)
+        let gzLen: Int = plainData.withUnsafeBytes { inPtr in
+            gzData.withUnsafeMutableBytes { outPtr in
+                z.next_in = UnsafeMutablePointer(mutating: inPtr.bindMemory(to: Bytef.self).baseAddress!)
+                z.avail_in = uInt(plainData.count)
+                z.next_out = outPtr.bindMemory(to: Bytef.self).baseAddress!
+                z.avail_out = uInt(outPtr.count)
+                let rc = deflate(&z, Z_FINISH)
+                XCTAssertEqual(rc, Z_STREAM_END)
+                return Int(z.total_out)
+            }
+        }
+        gzData.count = gzLen
+        let inflated = try XCTUnwrap(APTPackagesParser.gunzipIfNeeded(gzData))
+        XCTAssertEqual(inflated, plainData)
+
+        // JSON tweak feed support
+        let jsonFeed = #"{"tweaks":[{"id":"com.test.satella","name":"Satella","version":"2.5","downloadURL":"https://repo.test/satella.deb","size":44000}]}"#
+        let jsonParsed = try XCTUnwrap(APTPackagesParser.parseJSON(Data(jsonFeed.utf8), repoName: "JSONRepo", repoURL: "https://repo.test/"))
+        XCTAssertEqual(jsonParsed.count, 1)
+        XCTAssertEqual(jsonParsed.first?.name, "Satella")
+        XCTAssertEqual(jsonParsed.first?.downloadURL, "https://repo.test/satella.deb")
+    }
+
+    @MainActor
+    func testAntiRevokeDNSGeneratorProfilesAndLoopbackServer() async throws {
+        // 1. Local Blackhole mode produces EvaluateConnection + ConnectIfNeeded on OCSP domains + Disconnect fallback
+        let blackholeData = try AntiRevokeDNSGenerator.generateProfileData(
+            provider: .localBlackhole,
+            blockedDomains: ["ocsp.apple.com", "ppq.apple.com"]
+        )
+        let bhPlist = try XCTUnwrap(PropertyListSerialization.propertyList(from: blackholeData, options: [], format: nil) as? [String: Any])
+        XCTAssertEqual(bhPlist["PayloadType"] as? String, "Configuration")
+        let bhContent = try XCTUnwrap(bhPlist["PayloadContent"] as? [[String: Any]])
+        XCTAssertEqual(bhContent.first?["PayloadType"] as? String, "com.apple.dnsSettings.managed")
+        let bhRules = try XCTUnwrap(bhContent.first?["OnDemandRules"] as? [[String: Any]])
+        XCTAssertEqual(bhRules.first?["Action"] as? String, "EvaluateConnection")
+        XCTAssertEqual(bhRules.last?["Action"] as? String, "Disconnect")
+
+        // 2. NextDNS custom ID mode builds exact DoH URL and routes all DNS via Connect
+        let nextData = try AntiRevokeDNSGenerator.generateProfileData(
+            provider: .nextdns,
+            customEndpointOrID: "ab12cd"
+        )
+        let nextPlist = try XCTUnwrap(PropertyListSerialization.propertyList(from: nextData, options: [], format: nil) as? [String: Any])
+        let nextContent = try XCTUnwrap(nextPlist["PayloadContent"] as? [[String: Any]])
+        let dnsSettings = try XCTUnwrap(nextContent.first?["DNSSettings"] as? [String: Any])
+        XCTAssertEqual(dnsSettings["ServerURL"] as? String, "https://dns.nextdns.io/ab12cd")
+
+        // 3. Loopback .mobileconfig install server responds with Apple configuration profile MIME type
+        let server = MobileConfigInstallServer.shared
+        let url = try await server.serve(profileData: blackholeData, fileName: "test-dns.mobileconfig")
+        defer { server.stop() }
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+        let (respData, resp) = try await session.data(from: url)
+        let http = try XCTUnwrap(resp as? HTTPURLResponse)
+        XCTAssertEqual(http.statusCode, 200)
+        XCTAssertEqual(http.value(forHTTPHeaderField: "Content-Type"), "application/x-apple-aspen-config")
+        XCTAssertEqual(respData, blackholeData)
+    }
+
+    func testSourceEngineMirrorGroupingAndMultiFormatScreenshots() throws {
+        let repoAJSON = """
+        {
+          "name": "Repo Alpha",
+          "apps": [
+            {
+              "name": "SpotC",
+              "bundleIdentifier": "com.spotify.client",
+              "developerName": "Alpha",
+              "localizedDescription": "Short",
+              "screenshots": ["https://cdn.example.com/s1.png"],
+              "versions": [{"version": "8.9.10", "date": "2026-10-01", "downloadURL": "https://alpha.test/spot.ipa"}]
+            }
+          ]
+        }
+        """
+        let repoBJSON = """
+        {
+          "name": "Repo Beta",
+          "apps": [
+            {
+              "name": "SpotC",
+              "bundleIdentifier": "com.spotify.client",
+              "developerName": "Beta",
+              "localizedDescription": "Much richer description from Repo Beta",
+              "screenshots": { "iphone": ["https://cdn.example.com/b1.png", "https://cdn.example.com/b2.png"] },
+              "versions": [{"version": "9.0.1", "date": "2026-12-01", "downloadURL": "https://beta.test/spot.ipa"}]
+            }
+          ]
+        }
+        """
+
+        let resA = try XCTUnwrap(SourceEngine.decodeRepoData(Data(repoAJSON.utf8), sourceID: UUID(), fallbackName: "Alpha", sourceURL: "https://alpha.test/repo.json"))
+        let resB = try XCTUnwrap(SourceEngine.decodeRepoData(Data(repoBJSON.utf8), sourceID: UUID(), fallbackName: "Beta", sourceURL: "https://beta.test/repo.json"))
+        XCTAssertEqual(resA.apps.first?.screenshotURLs, ["https://cdn.example.com/s1.png"])
+        XCTAssertEqual(resB.apps.first?.screenshotURLs.count, 2)
+
+        let merged = SourceEngine.deduplicateAndSort(resA.apps + resB.apps)
+        XCTAssertEqual(merged.count, 1, "Same bundleIdentifier across 2 repos must collapse into 1 app with 2 mirrors")
+        let primary = try XCTUnwrap(merged.first)
+        XCTAssertEqual(primary.latestVersion?.version, "9.0.1")
+        XCTAssertEqual(primary.sourceName, "Repo Beta")
+        XCTAssertEqual(primary.mirrors.count, 2)
+        XCTAssertEqual(primary.screenshotURLs.count, 2)
+        XCTAssertEqual(primary.localizedDescription, "Much richer description from Repo Beta")
+    }
+
+    func testSourceBundleQRDeepLinkRoundTrip() throws {
+        let sources = [
+            RepoSource(name: "A", url: "https://apps.altstore.io", isEnabled: true),
+            RepoSource(name: "B", url: "https://ipa.cypwn.xyz/cypwn.json", isEnabled: true),
+            RepoSource(name: "Disabled", url: "https://repository.apptesters.org", isEnabled: false)
+        ]
+        let linkString = SourceEngine.exportSourcesDeepLink(sources: sources)
+        XCTAssertTrue(linkString.hasPrefix("tsign://import-sources?data="))
+
+        let url = try XCTUnwrap(URL(string: linkString))
+        guard case .importSources(let rawData) = ShareDeepLinkParser.parse(url) else {
+            XCTFail("Expected .importSources deep link")
+            return
+        }
+        let decoded = SourceEngine.decodeSourcesDeepLinkPayload(rawData)
+        let parsed = SourceImportParser.parse(decoded)
+        XCTAssertEqual(parsed.urls, ["https://apps.altstore.io", "https://ipa.cypwn.xyz/cypwn.json"])
+    }
+
+    @MainActor
+    func testWorkspaceBackupExportAndImportRestoreRoundTrip() async throws {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("tsign-backup-rt-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmp) }
+
+        let storeA = WorkspaceStore(baseDirectory: tmp.appendingPathComponent("wsA", isDirectory: true))
+        let tweakFile = storeA.tweaksDir.appendingPathComponent("DemoTweak.dylib")
+        try Data("dylib-bytes".utf8).write(to: tweakFile)
+        storeA.upsertTweak(name: "DemoTweak.dylib", fileName: "DemoTweak.dylib", kind: .dylib, fileSize: 11)
+        storeA.presets.append(SigningPreset(name: "GamePreset", options: SigningOptions()))
+        storeA.savePresets()
+
+        let backupZip = try storeA.exportWorkspaceBackup()
+        XCTAssertTrue(fm.fileExists(atPath: backupZip.path))
+
+        let storeB = WorkspaceStore(baseDirectory: tmp.appendingPathComponent("wsB", isDirectory: true))
+        XCTAssertTrue(storeB.tweaks.isEmpty)
+        XCTAssertTrue(storeB.presets.isEmpty)
+
+        let summary = try await storeB.importWorkspaceBackupAsync(from: backupZip)
+        XCTAssertEqual(summary.restoredTweaks, 1)
+        XCTAssertEqual(summary.restoredPresets, 1)
+        XCTAssertEqual(storeB.tweaks.first?.fileName, "DemoTweak.dylib")
+        XCTAssertTrue(fm.fileExists(atPath: storeB.tweaksDir.appendingPathComponent("DemoTweak.dylib").path))
+
+        // Invalid non-T-Sign zip must throw BackupRestoreError.invalidArchive
+        let junkDir = tmp.appendingPathComponent("junk", isDirectory: true)
+        try fm.createDirectory(at: junkDir, withIntermediateDirectories: true)
+        try Data("hello".utf8).write(to: junkDir.appendingPathComponent("readme.txt"))
+        let junkZip = tmp.appendingPathComponent("junk.zip")
+        try ArchiveAndDebTool.compressDirectory(junkDir, to: junkZip, level: .fast, shouldKeepParent: false)
+        do {
+            _ = try await storeB.importWorkspaceBackupAsync(from: junkZip)
+            XCTFail("Expected invalidArchive error for non-T-Sign ZIP")
+        } catch {
+            // Expected
+        }
+    }
+
+    @MainActor
+    func testBundledDefaultSourcesAndTweakReposIntegrity() throws {
+        let sourcesURL = try XCTUnwrap(Bundle.main.url(forResource: "DefaultSources", withExtension: "json"))
+        let sourcesObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: sourcesURL)) as? [String: Any])
+        let sourceEntries = try XCTUnwrap(sourcesObj["sources"] as? [[String: Any]])
+        XCTAssertGreaterThanOrEqual(sourceEntries.count, 25)
+        let mega = sourceEntries.first(where: { ($0["url"] as? String)?.contains("apptesters.org") == true })
+        XCTAssertEqual(mega?["enabled"] as? Bool, false, "AppTesters 11 MB Mega Repo must default to disabled for instant startup")
+
+        let tweaksURL = try XCTUnwrap(Bundle.main.url(forResource: "DefaultTweakRepos", withExtension: "json"))
+        let tweaksObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: tweaksURL)) as? [String: Any])
+        let tweakEntries = try XCTUnwrap(tweaksObj["repos"] as? [[String: Any]])
+        XCTAssertGreaterThanOrEqual(tweakEntries.count, 8)
+        for entry in tweakEntries {
+            let pkgURL = try XCTUnwrap(entry["packagesURL"] as? String)
+            XCTAssertTrue(pkgURL.hasPrefix("https://"), "Tweak repo must use HTTPS: \(pkgURL)")
+        }
+    }
+
+    func testLegacyRepoSourceAndStoreAppCodableBackwardCompat() throws {
+        let legacySourceJSON = #"{"id":"11111111-1111-1111-1111-111111111111","name":"AltStore","url":"https://apps.altstore.io","category":"Official","isEnabled":true,"appCount":10}"#
+        let src = try JSONDecoder().decode(RepoSource.self, from: Data(legacySourceJSON.utf8))
+        XCTAssertEqual(src.name, "AltStore")
+        XCTAssertNil(src.latencyMs)
+
+        let legacyAppJSON = #"{"name":"Delta","bundleIdentifier":"com.rileytestut.Delta","screenshotURLs":[],"versions":[{"version":"1.6","downloadURL":"https://example.com/delta.ipa"}],"sourceName":"AltStore","sourceURL":"https://apps.altstore.io"}"#
+        let app = try JSONDecoder().decode(StoreApp.self, from: Data(legacyAppJSON.utf8))
+        XCTAssertEqual(app.mirrors.count, 1)
+        XCTAssertEqual(app.mirrors.first?.sourceName, "AltStore")
     }
 }
