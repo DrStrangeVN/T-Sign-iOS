@@ -274,6 +274,12 @@ private struct TSignRootView: View {
     }
 
     private func handleIncomingURL(_ url: URL) {
+        if showOnboarding {
+            showOnboarding = false
+        }
+        if !store.hasCompletedOnboarding {
+            store.hasCompletedOnboarding = true
+        }
         if url.isFileURL {
             let ext = url.pathExtension.lowercased()
             let supportedExts: Set<String> = ["ipa", "tipa", "dylib", "deb", "bundle", "zip", "ksign", "esigncert", "p12", "pfx", "mobileprovision"]
@@ -299,11 +305,12 @@ private struct TSignRootView: View {
                     do {
                         let imported = try await ArchiveAndDebTool.importIPAAsync(from: localCopy, into: store)
                         selectedTab = 0
-                        if store.autoInstallOnShare {
-                            quickInstallPayload = QuickInstallPayload(source: .localIPA(imported, autoStart: true))
-                        } else {
-                            alertMessage = L10n.t("Đã nhập \(imported.displayName) vào Thư viện.", "Imported \(imported.displayName) to Library.", lang: store.language)
-                        }
+                        alertMessage = nil
+                        quickInstallPayload = QuickInstallPayload(
+                            source: .localIPA(imported, autoStart: false),
+                            originalFileName: url.lastPathComponent,
+                            importedOnTheFly: true
+                        )
                     } catch {
                         alertMessage = error.localizedDescription
                     }
@@ -349,6 +356,7 @@ private struct TSignRootView: View {
         switch deepLink {
         case .shareImport(let port, let token, let mode, let expectedCount):
             selectedTab = 0
+            alertMessage = nil
             quickInstallPayload = QuickInstallPayload(
                 source: .shareTransfer(port: port, token: token, mode: mode, expectedCount: expectedCount)
             )

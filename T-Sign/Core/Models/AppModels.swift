@@ -409,6 +409,7 @@ public struct CertificateRecord: Identifiable, Codable, Hashable, Sendable {
     public var teamName: String
     public var teamID: String
     public var appIDName: String
+    public var applicationIdentifier: String?
     public var profileType: String
     public var creationDate: Date?
     public var expirationDate: Date
@@ -430,6 +431,7 @@ public struct CertificateRecord: Identifiable, Codable, Hashable, Sendable {
         teamName: String,
         teamID: String,
         appIDName: String,
+        applicationIdentifier: String? = nil,
         profileType: String = "Distribution",
         creationDate: Date? = nil,
         expirationDate: Date,
@@ -450,6 +452,7 @@ public struct CertificateRecord: Identifiable, Codable, Hashable, Sendable {
         self.teamName = teamName
         self.teamID = teamID
         self.appIDName = appIDName
+        self.applicationIdentifier = applicationIdentifier
         self.profileType = profileType
         self.creationDate = creationDate
         self.expirationDate = expirationDate
@@ -472,6 +475,34 @@ public struct CertificateRecord: Identifiable, Codable, Hashable, Sendable {
 
     public var isExpired: Bool {
         expirationDate < Date()
+    }
+
+    /// Concrete Bundle ID locked to an Explicit provisioning profile (e.g. `app.pisces9618.dusk5616`
+    /// from `HH34UVC32L.app.pisces9618.dusk5616`), or `nil` for Wildcard (`TEAMID.*`) profiles.
+    /// Falls back to `entitlementsSummary["application-identifier"]` for certificates imported prior to v2.4.1.
+    public var explicitBundleID: String? {
+        guard !isWildcard else { return nil }
+        let rawSource: String? = {
+            if let direct = applicationIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines), !direct.isEmpty {
+                return direct
+            }
+            return entitlementsSummary["application-identifier"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }()
+        guard let raw = rawSource, !raw.isEmpty, raw != "*", !raw.hasSuffix(".*") else {
+            return nil
+        }
+        if !teamID.isEmpty && raw.hasPrefix("\(teamID).") {
+            let stripped = String(raw.dropFirst(teamID.count + 1))
+            return stripped.isEmpty ? nil : stripped
+        }
+        if let dotIdx = raw.firstIndex(of: ".") {
+            let prefix = raw[..<dotIdx]
+            if prefix.count == 10 && prefix.allSatisfy({ $0.isUppercase || $0.isNumber }) {
+                let stripped = String(raw[raw.index(after: dotIdx)...])
+                return stripped.isEmpty ? nil : stripped
+            }
+        }
+        return raw
     }
 }
 

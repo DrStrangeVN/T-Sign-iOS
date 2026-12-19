@@ -75,6 +75,29 @@ public final class TSignEngine: ObservableObject {
             if cert.matchesProvisionProfile == false {
                 throw TSignError.certificateProvisionMismatch(cert.name)
             }
+            if let explicitID = cert.explicitBundleID {
+                let requestedID = resolvedOptions.bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+                let effectiveOriginalID = requestedID.isEmpty ? item.bundleIdentifier : requestedID
+                if effectiveOriginalID != explicitID {
+                    resolvedOptions.bundleIdentifier = explicitID
+                    store.appendLog("Sign", "Chứng chỉ Explicit chỉ cấp cho \(explicitID) — tự động khớp Bundle ID: \(effectiveOriginalID) -> \(explicitID).", level: .info)
+                } else if requestedID.isEmpty {
+                    resolvedOptions.bundleIdentifier = explicitID
+                }
+                // Explicit single-AppID provisioning profiles reject PPQ random suffixes and nested extensions/Watch bundles.
+                if resolvedOptions.ppqProtection || resolvedOptions.ppqRandomSuffix {
+                    resolvedOptions.ppqProtection = false
+                    resolvedOptions.ppqRandomSuffix = false
+                    store.appendLog("Sign", "Đã tự tắt hậu tố PPQ để giữ khớp tuyệt đối với Explicit App ID \(explicitID).", level: .info)
+                }
+                if !resolvedOptions.removePlugIns {
+                    resolvedOptions.removePlugIns = true
+                    store.appendLog("Sign", "Tự động loại bỏ PlugIns/*.appex không tương thích với chứng chỉ Explicit.", level: .info)
+                }
+                if !resolvedOptions.removeWatchApp {
+                    resolvedOptions.removeWatchApp = true
+                }
+            }
         }
 
         isSigning = true

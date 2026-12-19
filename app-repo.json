@@ -11,11 +11,20 @@
       "bundleIdentifier": "com.tsign.ios",
       "developerName": "T-Sign Team",
       "subtitle": "Pro On-Device IPA Signer, Repo Hub & OTA Installer",
-      "localizedDescription": "T-Sign v2.4.0 elevates the entire library, engine, and borderless iOS experience: 25 verified IPA repos (24 enabled + opt-in AppTesters 10,900+ Mega Repo), 8 live APT Tweak repos (.deb/.dylib) with native gzip/Packages parser, 1-tap Anti-Revoke DNS (.mobileconfig DoH & local OCSP/PPQ blackhole installer), true background URLSession downloads with persistent queue/resume, Workspace Backup Import/Restore, Multi-Source Mirror Grouping & Switcher, App Store-grade App Detail with cached zoomable screenshots, Floating Live Task Pill, 3-step Onboarding, Quick/Expert Signing Studio, native swipe actions with haptics, LiveContainer/SideStore handoff, Source Bundle QR share, and 2x2 Bento Quick-Tools.",
+      "localizedDescription": "T-Sign v2.4.1 fixes Share Extension ABI crash (NSURL + @convention(block) openURL dispatch) & background transfer keep-alive, fixes Explicit provisioning profile signing (auto-matching Explicit Bundle ID, stripping incompatible PlugIns/Watch, and sanitizing wildcard entitlements & profile-only array schemas in Zsign/MachOPatcher), upgrades Quick Install confirmation modal (LCSign-grade borderless UI with extracted IPA icon, metadata, inline Name/Bundle ID editing, 1-tap Explicit Bundle ID banner, Direct Install & Studio buttons), and keeps LocalOTAServer alive during iOS install prompt confirmation.",
       "iconURL": "https://raw.githubusercontent.com/DrStrangeVN/T-Sign-iOS/main/T-Sign/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
       "tintColor": "#06B6D4",
       "category": "utilities",
       "versions": [
+        {
+          "version": "2.4.1",
+          "date": "2026-12-19",
+          "localizedDescription": "Vá tận gốc lỗi văng (crash) Share Extension khi bấm Ký & Cài (sửa lỗi ABI NSURL + @convention(block) và giữ nền performExpiringActivity); vá tận gốc lỗi không cài được IPA trên chứng chỉ Explicit (tự động khớp Bundle ID chứng chỉ, tắt hậu tố PPQ, tự lọc PlugIns/Watch không tương thích, và lọc sạch wildcard entitlements '*' / 'TEAMID.*' cùng schema array ClassKit/AppAttest trong cả Zsign C++ và MachOPatcher); nâng cấp toàn diện popup Cài đặt nhanh chuẩn LCSign (hiển thị Icon IPA thật, Metadata, chỉnh sửa Tên/Bundle ID ngay trên popup, nút 1 chạm Dùng Bundle ID chứng chỉ, Cài trực tiếp & Phòng ký Studio); bảo vệ máy chủ OTA không bị tắt sớm khi đóng sheet.",
+          "downloadURL": "https://github.com/DrStrangeVN/T-Sign-iOS/releases/download/v2.4.1/T-Sign-2.4.1.ipa",
+          "size": 9498299,
+          "sha256": "e65e4f7d12bae340a947e476b9781369a29bbb59c9fe49ce94898931120b4d89",
+          "minOSVersion": "17.0"
+        },
         {
           "version": "2.4.0",
           "date": "2026-12-18",
@@ -78,6 +87,14 @@
     }
   ],
   "news": [
+    {
+      "identifier": "tsign-v241-release",
+      "title": "T-Sign v2.4.1 — Vá Tận Gốc Share Extension, Chứng Chỉ Explicit & Popup Cài Đặt Nhanh",
+      "caption": "Sửa triệt để lỗi văng Share Extension khi chia sẻ từ Zalo/Files, vá bộ lọc wildcard & schema entitlements trong Zsign cho chứng chỉ Explicit (tự khớp Bundle ID + lọc PlugIns), và nâng cấp popup Cài đặt nhanh mượt gọn chuẩn LCSign.",
+      "date": "2026-12-19",
+      "url": "https://github.com/DrStrangeVN/T-Sign-iOS/releases/tag/v2.4.1",
+      "appID": "com.tsign.ios"
+    },
     {
       "identifier": "tsign-v24-release",
       "title": "T-Sign v2.4.0 — 25 Kho IPA, 8 Kho Tweak APT, Anti-Revoke DNS & Giao Diện Đẳng Cấp App Store",

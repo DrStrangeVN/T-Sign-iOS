@@ -1019,18 +1019,57 @@ final class TSignCoreTests: XCTestCase {
         )
 
         // Verify main executable AND any nested PlugIns/*.appex got concrete per-bundle application-identifier
-        if let mainInfo = try? PropertyListSerialization.propertyList(
-            from: Data(contentsOf: appDir1.appendingPathComponent("Info.plist")),
-            options: [],
-            format: nil
-        ) as? [String: Any],
-           let mainExec = mainInfo["CFBundleExecutable"] as? String,
-           let mainBundleID = mainInfo["CFBundleIdentifier"] as? String,
-           let mainEntData = MachOPatcher.extractEmbeddedEntitlements(at: appDir1.appendingPathComponent(mainExec)),
-           let mainEnt = try? PropertyListSerialization.propertyList(from: mainEntData, options: [], format: nil) as? [String: Any] {
-            if cert.isWildcard, let appID = mainEnt["application-identifier"] as? String {
-                XCTAssertEqual(appID, "\(cert.teamID).\(mainBundleID)")
-                XCTAssertFalse(appID.hasSuffix(".*"), "Wildcard application-identifier must be expanded to concrete bundle ID")
+        // AND zero invalid wildcard templates or profile-only environment arrays were embedded into Mach-O entitlements.
+        let mainInfo = try XCTUnwrap(
+            PropertyListSerialization.propertyList(
+                from: Data(contentsOf: appDir1.appendingPathComponent("Info.plist")),
+                options: [],
+                format: nil
+            ) as? [String: Any]
+        )
+        let mainExec = try XCTUnwrap(mainInfo["CFBundleExecutable"] as? String)
+        let mainBundleID = try XCTUnwrap(mainInfo["CFBundleIdentifier"] as? String)
+        if let explicitID = cert.explicitBundleID {
+            XCTAssertEqual(mainBundleID, explicitID, "Explicit cert MUST enforce matching CFBundleIdentifier on signed .app!")
+            XCTAssertFalse(
+                FileManager.default.fileExists(atPath: appDir1.appendingPathComponent("PlugIns").path),
+                "Explicit single-AppID signing MUST remove incompatible PlugIns/*.appex bundles!"
+            )
+        }
+
+        let mainEntData = try XCTUnwrap(
+            MachOPatcher.extractEmbeddedEntitlements(at: appDir1.appendingPathComponent(mainExec)),
+            "Signed executable must contain embedded CS_SLOT_ENTITLEMENTS!"
+        )
+        let mainEnt = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: mainEntData, options: [], format: nil) as? [String: Any]
+        )
+        if let appID = mainEnt["application-identifier"] as? String {
+            XCTAssertEqual(appID, "\(cert.teamID).\(mainBundleID)")
+            XCTAssertFalse(appID.hasSuffix(".*"), "application-identifier must be concrete, not wildcard")
+        }
+        XCTAssertNil(mainEnt["com.apple.developer.associated-domains"], "Wildcard associated-domains '*' must be stripped")
+        XCTAssertNil(mainEnt["com.apple.developer.system-extension.install"], "macOS-only system-extension.install must be stripped on iOS")
+        XCTAssertNil(mainEnt["com.apple.developer.pass-type-identifiers"], "Wildcard pass-type-identifiers must be stripped")
+        XCTAssertNil(mainEnt["com.apple.developer.ubiquity-container-identifiers"], "Wildcard ubiquity-container-identifiers must be stripped")
+        if let kvStore = mainEnt["com.apple.developer.ubiquity-kvstore-identifier"] as? String {
+            XCTAssertEqual(kvStore, "\(cert.teamID).\(mainBundleID)")
+        }
+        if let kcGroups = mainEnt["keychain-access-groups"] as? [String] {
+            XCTAssertTrue(kcGroups.contains("\(cert.teamID).\(mainBundleID)"))
+            XCTAssertFalse(kcGroups.contains(where: { $0 == "*" || $0.hasSuffix(".*") }))
+        }
+        if let appAttest = mainEnt["com.apple.developer.devicecheck.appattest-environment"] {
+            XCTAssertTrue(appAttest is String, "appattest-environment must be a single String in binary entitlements, not Array!")
+        }
+        if let classKit = mainEnt["com.apple.developer.ClassKit-environment"] {
+            XCTAssertTrue(classKit is String, "ClassKit-environment must be a single String in binary entitlements, not Array!")
+        }
+        for (entKey, entVal) in mainEnt {
+            if let s = entVal as? String {
+                XCTAssertFalse(s == "*" || s.hasSuffix(".*"), "Unexpected wildcard string in entitlement \(entKey): \(s)")
+            } else if let arr = entVal as? [String] {
+                XCTAssertFalse(arr.contains(where: { $0 == "*" || $0.hasSuffix(".*") }), "Unexpected wildcard entry in entitlement \(entKey): \(arr)")
             }
         }
         let plugInsDir1 = appDir1.appendingPathComponent("PlugIns")
@@ -1861,5 +1900,136 @@ final class TSignCoreTests: XCTestCase {
         let app = try JSONDecoder().decode(StoreApp.self, from: Data(legacyAppJSON.utf8))
         XCTAssertEqual(app.mirrors.count, 1)
         XCTAssertEqual(app.mirrors.first?.sourceName, "AltStore")
+    }
+
+    func testShareOpenURLDispatcherObjCBlockABISafety() throws {
+        final class MockApplicationResponder: NSObject {
+            var receivedURL: URL?
+            var receivedOptions: [AnyHashable: Any]?
+
+            @objc(openURL:options:completionHandler:)
+            func openURL(_ url: NSURL, options: NSDictionary, completionHandler: (@convention(block) (Bool) -> Void)?) {
+                receivedURL = url as URL
+                receivedOptions = options as? [AnyHashable: Any]
+                completionHandler?(true)
+            }
+        }
+
+        let mock = MockApplicationResponder()
+        let targetURL = try XCTUnwrap(URL(string: "tsign://share-import?port=51234&token=abc123&mode=confirm&count=1"))
+        let exp = expectation(description: "Obj-C block completion called")
+        var callbackResult = false
+
+        let dispatched = ShareOpenURLDispatcher.invokeOpenURL(on: mock, url: targetURL, options: ["fromTest": true]) { ok in
+            callbackResult = ok
+            exp.fulfill()
+        }
+
+        wait(for: [exp], timeout: 2.0)
+        XCTAssertTrue(dispatched)
+        XCTAssertTrue(callbackResult)
+        XCTAssertEqual(mock.receivedURL, targetURL)
+        XCTAssertEqual(mock.receivedOptions?["fromTest"] as? Bool, true)
+
+        // Non-conforming responder must return false cleanly
+        let dummy = NSObject()
+        XCTAssertFalse(ShareOpenURLDispatcher.invokeOpenURL(on: dummy, url: targetURL) { _ in })
+
+        // Verify `.confirm` mode round-trips through ShareDeepLinkParser
+        guard case .shareImport(let port, let token, let mode, let count) = ShareDeepLinkParser.parse(targetURL) else {
+            XCTFail("Expected .shareImport with .confirm mode")
+            return
+        }
+        XCTAssertEqual(port, 51234)
+        XCTAssertEqual(token, "abc123")
+        XCTAssertEqual(mode, .confirm)
+        XCTAssertEqual(count, 1)
+    }
+
+    func testExplicitCertificateBundleIDParsingAndLegacyFallback() {
+        let explicitDirect = CertificateRecord(
+            name: "Explicit Cert",
+            teamName: "Team",
+            teamID: "HH34UVC32L",
+            appIDName: "Pisces9618Dusk5616",
+            applicationIdentifier: "HH34UVC32L.app.pisces9618.dusk5616",
+            expirationDate: Date().addingTimeInterval(86400 * 30),
+            isWildcard: false,
+            p12FileName: "a.p12",
+            provisionFileName: "a.mobileprovision",
+            password: "1"
+        )
+        XCTAssertEqual(explicitDirect.explicitBundleID, "app.pisces9618.dusk5616")
+
+        // Pre-v2.4.1 cert without applicationIdentifier field falls back to entitlementsSummary["application-identifier"]
+        let explicitLegacy = CertificateRecord(
+            name: "Legacy Explicit Cert",
+            teamName: "Team",
+            teamID: "HH34UVC32L",
+            appIDName: "Pisces9618Dusk5616",
+            applicationIdentifier: nil,
+            expirationDate: Date().addingTimeInterval(86400 * 30),
+            isWildcard: false,
+            p12FileName: "b.p12",
+            provisionFileName: "b.mobileprovision",
+            password: "1",
+            entitlementsSummary: ["application-identifier": "HH34UVC32L.app.pisces9618.dusk5616"]
+        )
+        XCTAssertEqual(explicitLegacy.explicitBundleID, "app.pisces9618.dusk5616")
+
+        let wildcardCert = CertificateRecord(
+            name: "Wildcard Cert",
+            teamName: "Team",
+            teamID: "HH34UVC32L",
+            appIDName: "*",
+            applicationIdentifier: "HH34UVC32L.*",
+            expirationDate: Date().addingTimeInterval(86400 * 30),
+            isWildcard: true,
+            p12FileName: "c.p12",
+            provisionFileName: "c.mobileprovision",
+            password: "1"
+        )
+        XCTAssertNil(wildcardCert.explicitBundleID)
+    }
+
+    func testMachOPatcherSanitizesExplicitProfileWildcardsAndArrayEnvs() throws {
+        let binEntXML = try PropertyListSerialization.data(
+            fromPropertyList: ["application-identifier": "OLDTEAM123.com.tapps.tbrowser.companion"],
+            format: .xml,
+            options: 0
+        )
+        let explicitProvEntitlements: [String: Any] = [
+            "application-identifier": "HH34UVC32L.app.pisces9618.dusk5616",
+            "com.apple.developer.team-identifier": "HH34UVC32L",
+            "com.apple.developer.associated-domains": "*",
+            "com.apple.developer.ClassKit-environment": ["production"],
+            "com.apple.developer.devicecheck.appattest-environment": ["development", "production"],
+            "com.apple.developer.in-app-payments": [String](),
+            "com.apple.developer.pass-type-identifiers": ["HH34UVC32L.*"],
+            "com.apple.developer.ubiquity-container-identifiers": ["HH34UVC32L.*"],
+            "com.apple.developer.ubiquity-kvstore-identifier": "HH34UVC32L.*",
+            "com.apple.developer.system-extension.install": true,
+            "com.apple.security.application-groups": ["group.f1d50a4227e914cd.1"],
+            "keychain-access-groups": ["HH34UVC32L.*", "com.apple.token"]
+        ]
+
+        let merged = try MachOPatcher.mergeEntitlements(
+            binaryEntitlementsXML: binEntXML,
+            provisionEntitlements: explicitProvEntitlements,
+            teamID: "HH34UVC32L",
+            bundleID: "app.pisces9618.dusk5616"
+        )
+        let dict = try XCTUnwrap(PropertyListSerialization.propertyList(from: merged, options: [], format: nil) as? [String: Any])
+        XCTAssertEqual(dict["application-identifier"] as? String, "HH34UVC32L.app.pisces9618.dusk5616")
+        XCTAssertEqual(dict["com.apple.developer.ubiquity-kvstore-identifier"] as? String, "HH34UVC32L.app.pisces9618.dusk5616")
+        XCTAssertEqual(dict["com.apple.developer.ClassKit-environment"] as? String, "production")
+        XCTAssertEqual(dict["com.apple.developer.devicecheck.appattest-environment"] as? String, "production")
+        XCTAssertNil(dict["com.apple.developer.associated-domains"])
+        XCTAssertNil(dict["com.apple.developer.in-app-payments"])
+        XCTAssertNil(dict["com.apple.developer.pass-type-identifiers"])
+        XCTAssertNil(dict["com.apple.developer.ubiquity-container-identifiers"])
+        XCTAssertNil(dict["com.apple.developer.system-extension.install"])
+        XCTAssertEqual(dict["com.apple.security.application-groups"] as? [String], ["group.f1d50a4227e914cd.1"])
+        XCTAssertEqual(dict["keychain-access-groups"] as? [String], ["HH34UVC32L.app.pisces9618.dusk5616", "com.apple.token"])
     }
 }

@@ -344,39 +344,157 @@ bool ZArchO::BuildCodeSignature(ZSignAsset* pSignAsset,
 	if (IsExecute() && !strEffectiveEntitlements.empty()) {
 		jvalue jvEnt;
 		if (jvEnt.read_plist(strEffectiveEntitlements) && jvEnt.is_object()) {
-			// Ensure each executable (main .app AND nested PlugIns/*.appex) gets its own concrete
-			// application-identifier when signing with a wildcard provisioning profile (TEAMID.*).
-			bool bProfileIsWildcard = (pSignAsset->m_strApplicationId.size() >= 2 &&
-				pSignAsset->m_strApplicationId.compare(pSignAsset->m_strApplicationId.size() - 2, 2, ".*") == 0);
-			if (bProfileIsWildcard && !pSignAsset->m_strTeamId.empty() && !strBundleId.empty()) {
-				string strTargetAppId = pSignAsset->m_strTeamId + "." + strBundleId;
-				bool bModifiedEnt = false;
-				if (jvEnt.has("application-identifier")) {
-					string strCurrAppId = jvEnt["application-identifier"].as_string();
-					if (strCurrAppId != strTargetAppId) {
-						jvEnt["application-identifier"] = strTargetAppId;
-						bModifiedEnt = true;
-					}
-				}
-				if (jvEnt.has("keychain-access-groups") && jvEnt["keychain-access-groups"].is_array()) {
-					string strWildcardGroup = pSignAsset->m_strTeamId + ".*";
-					for (size_t k = 0; k < jvEnt["keychain-access-groups"].size(); k++) {
-						if (jvEnt["keychain-access-groups"][k].as_string() == strWildcardGroup) {
-							jvEnt["keychain-access-groups"][k] = strTargetAppId;
+			// Sanitize provisioning-profile wildcard templates and profile-only array schemas
+			// for BOTH wildcard (TEAMID.*) and explicit (TEAMID.com.example.app) profiles so
+			// iOS amfid/installd never rejects embedded CS_SLOT_ENTITLEMENTS / DER entitlements.
+			auto isWildcardTemplate = [](const string& val) -> bool {
+				size_t start = val.find_first_not_of(" \t\r\n");
+				if (start == string::npos) return false;
+				size_t end = val.find_last_not_of(" \t\r\n");
+				string trimmed = val.substr(start, end - start + 1);
+				if (trimmed == "*") return true;
+				return (trimmed.size() >= 2 && trimmed.compare(trimmed.size() - 2, 2, ".*") == 0);
+			};
+
+			bool bProfileIsWildcard = isWildcardTemplate(pSignAsset->m_strApplicationId);
+			string strTargetAppId;
+			if (!pSignAsset->m_strTeamId.empty() && !strBundleId.empty()) {
+				strTargetAppId = pSignAsset->m_strTeamId + "." + strBundleId;
+			} else if (!bProfileIsWildcard && !pSignAsset->m_strApplicationId.empty()) {
+				strTargetAppId = pSignAsset->m_strApplicationId;
+			}
+
+			bool bModifiedEnt = false;
+			vector<string> arrKeys;
+			jvEnt.get_keys(arrKeys);
+
+			for (const string& strKey : arrKeys) {
+				if (strKey == "application-identifier") {
+					if (!strTargetAppId.empty() && jvEnt[strKey].is_string()) {
+						string strCurrAppId = jvEnt[strKey].as_string();
+						if ((bProfileIsWildcard || isWildcardTemplate(strCurrAppId)) && strCurrAppId != strTargetAppId) {
+							jvEnt[strKey] = strTargetAppId;
 							bModifiedEnt = true;
 						}
 					}
-				}
-				if (jvEnt.has("com.apple.developer.associated-domains") &&
-					jvEnt["com.apple.developer.associated-domains"].is_string() &&
-					jvEnt["com.apple.developer.associated-domains"].as_string() == "*") {
-					jvEnt.erase("com.apple.developer.associated-domains");
+				} else if (strKey == "com.apple.developer.ubiquity-kvstore-identifier") {
+					if (jvEnt[strKey].is_string() && isWildcardTemplate(jvEnt[strKey].as_string())) {
+						if (!strTargetAppId.empty()) {
+							jvEnt[strKey] = strTargetAppId;
+						} else {
+							jvEnt.erase(strKey.c_str());
+						}
+						bModifiedEnt = true;
+					}
+				} else if (strKey == "keychain-access-groups") {
+					if (jvEnt[strKey].is_array()) {
+						jvalue jvClean(jvalue::E_ARRAY);
+						bool bArrChanged = false;
+						for (size_t k = 0; k < jvEnt[strKey].size(); k++) {
+							if (!jvEnt[strKey][k].is_string()) {
+								jvClean.push_back(jvEnt[strKey][k]);
+								continue;
+							}
+							string strItem = jvEnt[strKey][k].as_string();
+							if (isWildcardTemplate(strItem)) {
+								bArrChanged = true;
+								if (!strTargetAppId.empty() && strItem != "*") {
+									bool bDup = false;
+									for (size_t j = 0; j < jvClean.size(); j++) {
+										if (jvClean[j].is_string() && jvClean[j].as_string() == strTargetAppId) {
+											bDup = true;
+											break;
+										}
+									}
+									if (!bDup) {
+										jvClean.push_back(strTargetAppId);
+									}
+								}
+							} else {
+								bool bDup = false;
+								for (size_t j = 0; j < jvClean.size(); j++) {
+									if (jvClean[j].is_string() && jvClean[j].as_string() == strItem) {
+										bDup = true;
+										break;
+									}
+								}
+								if (!bDup) {
+									jvClean.push_back(strItem);
+								} else {
+									bArrChanged = true;
+								}
+							}
+						}
+						if (bArrChanged) {
+							if (jvClean.size() > 0) {
+								jvEnt[strKey] = jvClean;
+							} else {
+								jvEnt.erase(strKey.c_str());
+							}
+							bModifiedEnt = true;
+						}
+					}
+				} else if (strKey == "com.apple.developer.ClassKit-environment" ||
+				           strKey == "com.apple.developer.devicecheck.appattest-environment") {
+					// Provisioning profiles list allowed environments as an array; iOS binaries expect a single string.
+					if (jvEnt[strKey].is_array()) {
+						string strChosen;
+						for (size_t k = 0; k < jvEnt[strKey].size(); k++) {
+							if (jvEnt[strKey][k].is_string()) {
+								string strCand = jvEnt[strKey][k].as_string();
+								if (strCand == "production") {
+									strChosen = strCand;
+									break;
+								}
+								if (strChosen.empty() && !strCand.empty()) {
+									strChosen = strCand;
+								}
+							}
+						}
+						if (!strChosen.empty()) {
+							jvEnt[strKey] = strChosen;
+						} else {
+							jvEnt.erase(strKey.c_str());
+						}
+						bModifiedEnt = true;
+					}
+				} else if (strKey == "com.apple.developer.system-extension.install") {
+					// macOS-only entitlement; strip on iOS to avoid installd rejection.
+					jvEnt.erase(strKey.c_str());
 					bModifiedEnt = true;
+				} else if (strKey == "com.apple.developer.in-app-payments" &&
+				           jvEnt[strKey].is_array() && jvEnt[strKey].size() == 0) {
+					jvEnt.erase(strKey.c_str());
+					bModifiedEnt = true;
+				} else if (jvEnt[strKey].is_string()) {
+					if (isWildcardTemplate(jvEnt[strKey].as_string())) {
+						jvEnt.erase(strKey.c_str());
+						bModifiedEnt = true;
+					}
+				} else if (jvEnt[strKey].is_array()) {
+					bool bHasWildcard = false;
+					jvalue jvClean(jvalue::E_ARRAY);
+					for (size_t k = 0; k < jvEnt[strKey].size(); k++) {
+						if (jvEnt[strKey][k].is_string() && isWildcardTemplate(jvEnt[strKey][k].as_string())) {
+							bHasWildcard = true;
+						} else {
+							jvClean.push_back(jvEnt[strKey][k]);
+						}
+					}
+					if (bHasWildcard) {
+						if (jvClean.size() > 0) {
+							jvEnt[strKey] = jvClean;
+						} else {
+							jvEnt.erase(strKey.c_str());
+						}
+						bModifiedEnt = true;
+					}
 				}
-				if (bModifiedEnt) {
-					strEffectiveEntitlements.clear();
-					jvEnt.style_write_plist(strEffectiveEntitlements);
-				}
+			}
+
+			if (bModifiedEnt) {
+				strEffectiveEntitlements.clear();
+				jvEnt.style_write_plist(strEffectiveEntitlements);
 			}
 			if (jvEnt.has("get-task-allow") && jvEnt["get-task-allow"].is_bool()) {
 				bGetTaskAllow = jvEnt["get-task-allow"].as_bool();

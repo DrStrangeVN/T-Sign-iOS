@@ -461,10 +461,16 @@ public final class LocalOTAServer: ObservableObject {
         nwListener.start(queue: serverQueue)
     }
 
-    /// Stops the server only if no active IPA download stream is in progress, protecting background iOS installs when sheets dismiss.
+    /// Stops the server only if idle or failed; keeps it alive during `.servingManifest` and active streaming
+    /// so dismissing a sheet right after tapping iOS's Install prompt never kills `appstored`'s fetch.
     public func stopIfNotStreaming() {
         if activeTransferCount > 0 || state.isStreaming {
             appendTrace("Giữ máy chủ chạy nền trong khi iOS đang tải IPA...")
+            return
+        }
+        if case .servingManifest = state {
+            appendTrace("Giữ máy chủ chờ iOS kết nối tải IPA (tự tắt sau 120s)...")
+            scheduleGracefulAutoStop(afterSeconds: 120)
             return
         }
         stop()
@@ -492,8 +498,13 @@ public final class LocalOTAServer: ObservableObject {
         autoStopTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: afterSeconds * 1_000_000_000)
             guard !Task.isCancelled, let self else { return }
-            if self.activeTransferCount == 0, case .installingPrompted = self.state {
-                self.stop()
+            if self.activeTransferCount == 0 {
+                switch self.state {
+                case .installingPrompted, .servingManifest:
+                    self.stop()
+                default:
+                    break
+                }
             }
         }
     }

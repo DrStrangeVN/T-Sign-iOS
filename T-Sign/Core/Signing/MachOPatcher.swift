@@ -315,39 +315,81 @@ public enum MachOPatcher {
             return false
         }
 
+        func isWildcardTemplate(_ value: String) -> Bool {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed == "*" || trimmed.hasSuffix(".*")
+        }
+
+        let concreteAppID: String = {
+            if !teamID.isEmpty && !bundleID.isEmpty {
+                return "\(teamID).\(bundleID)"
+            }
+            if let existing = provisionEntitlements["application-identifier"] as? String,
+               !existing.isEmpty,
+               !isWildcardTemplate(existing) {
+                return existing
+            }
+            return ""
+        }()
+
         var merged: [String: Any] = [:]
         for (key, value) in provisionEntitlements {
-            if key == "com.apple.developer.associated-domains" {
+            if key == "com.apple.developer.system-extension.install" {
+                continue
+            } else if key == "com.apple.developer.in-app-payments",
+                      let arr = value as? [Any], arr.isEmpty {
+                continue
+            } else if key == "com.apple.developer.ClassKit-environment" ||
+                      key == "com.apple.developer.devicecheck.appattest-environment" {
+                if let arr = value as? [String] {
+                    if let prod = arr.first(where: { $0 == "production" }) ?? arr.first(where: { !$0.isEmpty }) {
+                        merged[key] = prod
+                    }
+                    continue
+                }
+                merged[key] = value
+            } else if key == "com.apple.developer.associated-domains" {
                 // Wildcard "*" associated-domains template in provisioning profiles must NOT be embedded verbatim into binary entitlements.
-                if let str = value as? String, str.trimmingCharacters(in: .whitespacesAndNewlines) == "*" {
+                if let str = value as? String, isWildcardTemplate(str) {
                     continue
                 }
                 if let arr = value as? [String] {
-                    let concrete = arr.filter { $0.trimmingCharacters(in: .whitespacesAndNewlines) != "*" }
+                    let concrete = arr.filter { !isWildcardTemplate($0) }
                     if !concrete.isEmpty { merged[key] = concrete }
                     continue
                 }
                 merged[key] = value
             } else if key == "application-identifier" || key == "com.apple.developer.ubiquity-kvstore-identifier" {
-                if let str = value as? String, !bundleID.isEmpty, str.hasSuffix(".*") {
-                    merged[key] = String(str.dropLast(1)) + bundleID
+                if let str = value as? String, isWildcardTemplate(str) {
+                    if !concreteAppID.isEmpty {
+                        merged[key] = concreteAppID
+                    }
                 } else {
                     merged[key] = value
                 }
             } else if key == "keychain-access-groups", let arr = value as? [String] {
-                merged[key] = arr.map { entry -> String in
-                    if !bundleID.isEmpty && entry.hasSuffix(".*") {
-                        return String(entry.dropLast(1)) + bundleID
+                var cleanGroups: [String] = []
+                for entry in arr {
+                    let resolved: String?
+                    if isWildcardTemplate(entry) {
+                        resolved = (entry != "*" && !concreteAppID.isEmpty) ? concreteAppID : nil
+                    } else {
+                        resolved = entry
                     }
-                    return entry
+                    if let resolved, !cleanGroups.contains(resolved) {
+                        cleanGroups.append(resolved)
+                    }
                 }
-            } else if let arr = value as? [String], arr.contains("*") {
-                // Strip wildcard-only placeholders (e.g. icloud-container-identifiers = ["*"]) instead of mangling them into invalid IDs.
-                let concrete = arr.filter { !$0.contains("*") }
+                if !cleanGroups.isEmpty {
+                    merged[key] = cleanGroups
+                }
+            } else if let arr = value as? [String], arr.contains(where: { isWildcardTemplate($0) }) {
+                // Strip wildcard templates (e.g. ["*"], ["HH34UVC32L.*"]) instead of embedding invalid wildcards.
+                let concrete = arr.filter { !isWildcardTemplate($0) }
                 if !concrete.isEmpty {
                     merged[key] = concrete
                 }
-            } else if let str = value as? String, str == "*" {
+            } else if let str = value as? String, isWildcardTemplate(str) {
                 continue
             } else {
                 merged[key] = value

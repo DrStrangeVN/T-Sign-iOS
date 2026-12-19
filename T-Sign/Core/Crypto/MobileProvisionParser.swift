@@ -10,6 +10,7 @@ public struct ParsedProvisionProfile: Sendable {
     public let teamName: String
     public let teamID: String
     public let appIDName: String
+    public let applicationIdentifier: String
     public let profileType: String
     public let creationDate: Date?
     public let expirationDate: Date
@@ -18,6 +19,36 @@ public struct ParsedProvisionProfile: Sendable {
     public let entitlementsText: String
     public let entitlementsSummary: [String: String]
     public let developerCertificateHashes: [Data]
+
+    public init(
+        name: String,
+        teamName: String,
+        teamID: String,
+        appIDName: String,
+        applicationIdentifier: String = "",
+        profileType: String,
+        creationDate: Date?,
+        expirationDate: Date,
+        isWildcard: Bool,
+        provisionedDevices: [String],
+        entitlementsText: String,
+        entitlementsSummary: [String: String],
+        developerCertificateHashes: [Data]
+    ) {
+        self.name = name
+        self.teamName = teamName
+        self.teamID = teamID
+        self.appIDName = appIDName
+        self.applicationIdentifier = applicationIdentifier
+        self.profileType = profileType
+        self.creationDate = creationDate
+        self.expirationDate = expirationDate
+        self.isWildcard = isWildcard
+        self.provisionedDevices = provisionedDevices
+        self.entitlementsText = entitlementsText
+        self.entitlementsSummary = entitlementsSummary
+        self.developerCertificateHashes = developerCertificateHashes
+    }
 }
 
 public struct DiscoveredCertPack: Sendable {
@@ -127,6 +158,7 @@ public enum MobileProvisionParser {
             teamName: teamName,
             teamID: teamID,
             appIDName: appIDName,
+            applicationIdentifier: appIdentifier,
             profileType: profileType,
             creationDate: creationDate,
             expirationDate: expirationDate,
@@ -602,6 +634,7 @@ public enum MobileProvisionParser {
             teamName: profile.teamName,
             teamID: profile.teamID,
             appIDName: profile.appIDName,
+            applicationIdentifier: profile.applicationIdentifier.isEmpty ? nil : profile.applicationIdentifier,
             profileType: profile.profileType,
             creationDate: profile.creationDate,
             expirationDate: profile.expirationDate,

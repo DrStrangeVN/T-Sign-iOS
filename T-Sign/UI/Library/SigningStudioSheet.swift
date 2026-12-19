@@ -215,6 +215,14 @@ struct SigningStudioSheet: View {
         }
     }
 
+    private var selectedCertificate: CertificateRecord? {
+        guard options.signingMode == .certificate else { return nil }
+        if let id = selectedCertID {
+            return store.certificates.first(where: { $0.id == id })
+        }
+        return store.activeCertificate
+    }
+
     private var primaryActionIcon: String {
         options.signingMode == .onlyModify ? "wrench.and.screwdriver.fill" : "signature"
     }
@@ -335,6 +343,13 @@ struct SigningStudioSheet: View {
                                             Text("\(cert.teamName) · \(cert.daysRemaining)d · \(cert.ocspStatus.label(store.language))")
                                                 .font(.system(size: 11.5).monospacedDigit())
                                                 .foregroundStyle(palette.secondaryText)
+                                            Text(cert.explicitBundleID != nil ? "Explicit" : "Wildcard")
+                                                .font(.system(size: 10, weight: .bold))
+                                                .foregroundStyle(cert.explicitBundleID != nil ? palette.success : palette.accent)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background((cert.explicitBundleID != nil ? palette.success : palette.accent).opacity(0.12))
+                                                .clipShape(Capsule())
                                             if cert.matchesProvisionProfile == false {
                                                 Text(L10n.t("Không khớp!", "Mismatch!", lang: store.language))
                                                     .font(.system(size: 10.5, weight: .bold))
@@ -368,20 +383,49 @@ struct SigningStudioSheet: View {
                 divider
                 HStack {
                     inputRow("Bundle ID", text: $options.bundleIdentifier)
+                    if selectedCertificate?.explicitBundleID == nil {
+                        Button {
+                            let suffix = String(UUID().uuidString.prefix(5)).lowercased()
+                            options.bundleIdentifier += ".\(suffix)"
+                        } label: {
+                            Text("PPQ")
+                                .font(.system(size: 11.5, weight: .bold))
+                                .foregroundStyle(palette.accent)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(palette.editPillBg)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.trailing, 14)
+                    }
+                }
+                if options.signingMode == .certificate, let explicitID = selectedCertificate?.explicitBundleID {
+                    divider
                     Button {
-                        let suffix = String(UUID().uuidString.prefix(5)).lowercased()
-                        options.bundleIdentifier += ".\(suffix)"
+                        TSignHaptics.selection()
+                        options.bundleIdentifier = explicitID
+                        options.ppqProtection = false
+                        options.ppqRandomSuffix = false
                     } label: {
-                        Text("PPQ")
-                            .font(.system(size: 11.5, weight: .bold))
-                            .foregroundStyle(palette.accent)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(palette.editPillBg)
-                            .clipShape(Capsule())
+                        HStack(spacing: 8) {
+                            Image(systemName: options.bundleIdentifier == explicitID ? "checkmark.seal.fill" : "person.text.rectangle.fill")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(palette.success)
+                            Text(L10n.t("Dùng Bundle ID chứng chỉ: \(explicitID)", "Use certificate Bundle ID: \(explicitID)", lang: store.language))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(palette.success)
+                                .lineLimit(2)
+                                .minimumScaleFactor(0.84)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .multilineTextAlignment(.leading)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(palette.success.opacity(0.08))
                     }
                     .buttonStyle(.plain)
-                    .padding(.trailing, 14)
                 }
                 divider
                 inputRow(L10n.t("Phiên bản", "Version", lang: store.language), text: $options.version)

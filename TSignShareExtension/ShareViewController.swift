@@ -8,6 +8,8 @@ import UniformTypeIdentifiers
 public final class ShareViewController: UIViewController {
     private var stagingDir: URL?
     private var server: ShareLoopbackHTTPServer?
+    private var pendingDeepLinkURL: URL?
+    private var expiringReleaseSemaphore: DispatchSemaphore?
     private var timeoutWorkItem: DispatchWorkItem?
     private var model = ShareExtensionViewModel()
 
@@ -19,6 +21,9 @@ public final class ShareViewController: UIViewController {
             model: model,
             onAction: { [weak self] mode in
                 self?.dispatchToMainApp(mode: mode)
+            },
+            onRetryOpen: { [weak self] in
+                self?.retryOpenHostApp()
             },
             onCancel: { [weak self] in
                 self?.finishAndDismiss()
@@ -77,13 +82,13 @@ public final class ShareViewController: UIViewController {
                     let hasIPA = collectedFiles.contains { ["ipa", "tipa"].contains($0.pathExtension.lowercased()) }
                     self.model.containsIPA = hasIPA
 
-                    // Cert packs / tweaks import directly without extra taps
-                    if !hasIPA {
-                        self.dispatchToMainApp(mode: .import)
-                    }
+                    // Immediately hand off straight into T-Sign's full Quick Install confirmation modal (LCSign-style)
+                    // for IPAs, or auto-import for certificate packs / tweaks.
+                    self.dispatchToMainApp(mode: hasIPA ? .confirm : .import)
                 } else if let webURL = firstWebURL {
                     self.model.sharedWebURL = webURL
                     self.model.containsIPA = true
+                    self.dispatchToMainApp(mode: .confirm)
                 } else {
                     self.model.errorText = "Định dạng chia sẻ chưa được hỗ trợ."
                 }
@@ -92,6 +97,9 @@ public final class ShareViewController: UIViewController {
     }
 
     private func dispatchToMainApp(mode: IncomingShareMode) {
+        model.errorText = nil
+        model.needsManualOpenTap = false
+
         if let webURL = model.sharedWebURL, model.sharedFiles.isEmpty {
             var comps = URLComponents(string: "tsign://open-url")!
             comps.queryItems = [
@@ -99,10 +107,17 @@ public final class ShareViewController: UIViewController {
                 URLQueryItem(name: "mode", value: mode.rawValue)
             ]
             if let target = comps.url {
+                pendingDeepLinkURL = target
                 model.isTransferring = true
                 model.statusText = "Đang chuyển sang T-Sign..."
-                openHostApp(target) { [weak self] _ in
-                    self?.scheduleAutoDismiss(after: 0.6)
+                openHostApp(target) { [weak self] opened in
+                    guard let self else { return }
+                    if opened {
+                        self.scheduleAutoDismiss(after: 0.6)
+                    } else {
+                        self.model.isTransferring = false
+                        self.model.needsManualOpenTap = true
+                    }
                 }
             }
             return
@@ -110,7 +125,23 @@ public final class ShareViewController: UIViewController {
 
         guard !model.sharedFiles.isEmpty else { return }
         model.isTransferring = true
-        model.statusText = "Đang mở cầu truyền nội bộ..."
+        model.statusText = "Đang chuyển tệp sang T-Sign..."
+
+        // If loopback server is already bound (e.g. user chose another mode), reuse its port immediately.
+        if let existing = server, existing.port > 0 {
+            let target = Self.buildShareImportURL(port: existing.port, token: existing.token, mode: mode, count: model.sharedFiles.count)
+            pendingDeepLinkURL = target
+            openHostApp(target) { [weak self] opened in
+                guard let self else { return }
+                if !opened {
+                    self.model.isTransferring = false
+                    self.model.needsManualOpenTap = true
+                }
+            }
+            return
+        }
+
+        beginExpiringTransferKeepAlive()
 
         let loopback = ShareLoopbackHTTPServer(fileURLs: model.sharedFiles)
         self.server = loopback
@@ -119,23 +150,17 @@ public final class ShareViewController: UIViewController {
                 guard let self else { return }
                 switch result {
                 case .success(let port):
-                    var comps = URLComponents(string: "tsign://share-import")!
-                    comps.queryItems = [
-                        URLQueryItem(name: "port", value: "\(port)"),
-                        URLQueryItem(name: "token", value: loopback.token),
-                        URLQueryItem(name: "mode", value: mode.rawValue),
-                        URLQueryItem(name: "count", value: "\(self.model.sharedFiles.count)")
-                    ]
-                    if let url = comps.url {
-                        self.model.statusText = "Đang mở T-Sign..."
-                        self.openHostApp(url) { opened in
-                            if !opened {
-                                self.model.isTransferring = false
-                                self.model.errorText = "Không thể mở T-Sign tự động. Hãy mở T-Sign trực tiếp."
-                            }
+                    let target = Self.buildShareImportURL(port: port, token: loopback.token, mode: mode, count: self.model.sharedFiles.count)
+                    self.pendingDeepLinkURL = target
+                    self.model.statusText = "Đang mở T-Sign..."
+                    self.openHostApp(target) { opened in
+                        if !opened {
+                            self.model.isTransferring = false
+                            self.model.needsManualOpenTap = true
                         }
                     }
                 case .failure(let error):
+                    self.endExpiringTransferKeepAlive()
                     self.model.isTransferring = false
                     self.model.errorText = error.localizedDescription
                 }
@@ -147,25 +172,73 @@ public final class ShareViewController: UIViewController {
         })
     }
 
+    private func retryOpenHostApp() {
+        guard let target = pendingDeepLinkURL else {
+            dispatchToMainApp(mode: model.containsIPA ? .confirm : .import)
+            return
+        }
+        model.errorText = nil
+        model.isTransferring = true
+        model.needsManualOpenTap = false
+        model.statusText = "Đang mở T-Sign..."
+        openHostApp(target) { [weak self] opened in
+            guard let self else { return }
+            if !opened {
+                self.model.isTransferring = false
+                self.model.needsManualOpenTap = true
+                self.model.errorText = "iOS chặn mở tự động — chạm lại nút bên dưới hoặc mở T-Sign trực tiếp."
+            }
+        }
+    }
+
+    private static func buildShareImportURL(port: UInt16, token: String, mode: IncomingShareMode, count: Int) -> URL {
+        var comps = URLComponents(string: "tsign://share-import")!
+        comps.queryItems = [
+            URLQueryItem(name: "port", value: "\(port)"),
+            URLQueryItem(name: "token", value: token),
+            URLQueryItem(name: "mode", value: mode.rawValue),
+            URLQueryItem(name: "count", value: "\(count)")
+        ]
+        return comps.url!
+    }
+
     private func openHostApp(_ url: URL, completion: @escaping @MainActor (Bool) -> Void) {
-        let selector = NSSelectorFromString("openURL:options:completionHandler:")
         var responder: UIResponder? = self
         while let current = responder {
-            if current.responds(to: selector) {
-                let imp = (current as NSObject).method(for: selector)
-                typealias OpenFunc = @convention(c) (AnyObject, Selector, URL, NSDictionary, ((Bool) -> Void)?) -> Void
-                let fn = unsafeBitCast(imp, to: OpenFunc.self)
-                fn(current, selector, url, [:] as NSDictionary) { success in
-                    Task { @MainActor in completion(success) }
-                }
+            let dispatched = ShareOpenURLDispatcher.invokeOpenURL(on: current, url: url) { success in
+                Task { @MainActor in completion(success) }
+            }
+            if dispatched {
                 return
             }
             responder = current.next
         }
 
-        extensionContext?.open(url) { success in
-            Task { @MainActor in completion(success) }
+        if let context = extensionContext {
+            context.open(url) { success in
+                Task { @MainActor in completion(success) }
+            }
+        } else {
+            Task { @MainActor in completion(false) }
         }
+    }
+
+    private func beginExpiringTransferKeepAlive() {
+        endExpiringTransferKeepAlive()
+        let sem = DispatchSemaphore(value: 0)
+        expiringReleaseSemaphore = sem
+        ProcessInfo.processInfo.performExpiringActivity(withReason: "T-Sign Share Transfer") { expired in
+            if expired {
+                sem.signal()
+            } else {
+                _ = sem.wait(timeout: .now() + 45)
+            }
+        }
+    }
+
+    private func endExpiringTransferKeepAlive() {
+        expiringReleaseSemaphore?.signal()
+        expiringReleaseSemaphore = nil
     }
 
     private func scheduleSafetyTimeout(seconds: TimeInterval) {
@@ -185,8 +258,10 @@ public final class ShareViewController: UIViewController {
 
     private func finishAndDismiss() {
         timeoutWorkItem?.cancel()
+        endExpiringTransferKeepAlive()
         server?.stop()
         server = nil
+        pendingDeepLinkURL = nil
         if let stagingDir {
             try? FileManager.default.removeItem(at: stagingDir)
         }
@@ -287,6 +362,7 @@ public final class ShareViewController: UIViewController {
 private final class ShareExtensionViewModel: ObservableObject {
     @Published var isLoading = true
     @Published var isTransferring = false
+    @Published var needsManualOpenTap = false
     @Published var sharedFiles: [URL] = []
     @Published var sharedWebURL: URL?
     @Published var totalBytes: Int64 = 0
@@ -298,6 +374,7 @@ private final class ShareExtensionViewModel: ObservableObject {
 private struct ShareExtensionCardView: View {
     @ObservedObject var model: ShareExtensionViewModel
     let onAction: (IncomingShareMode) -> Void
+    let onRetryOpen: () -> Void
     let onCancel: () -> Void
 
     private var iconImage: UIImage? {
@@ -352,18 +429,18 @@ private struct ShareExtensionCardView: View {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
-                } else if let error = model.errorText {
-                    Text(error)
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(.red)
-                        .multilineTextAlignment(.center)
-                        .padding(.vertical, 6)
-                } else if model.containsIPA {
-                    VStack(spacing: 10) {
-                        Button {
-                            onAction(.install)
-                        } label: {
-                            Label("Ký & Cài luôn", systemImage: "bolt.fill")
+                } else {
+                    if let error = model.errorText {
+                        Text(error)
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(.red)
+                            .multilineTextAlignment(.center)
+                            .padding(.vertical, 4)
+                    }
+
+                    if model.needsManualOpenTap {
+                        Button(action: onRetryOpen) {
+                            Label("Mở T-Sign để Cài đặt", systemImage: "bolt.fill")
                                 .font(.system(size: 16, weight: .bold))
                                 .foregroundStyle(.white)
                                 .frame(maxWidth: .infinity)
@@ -372,31 +449,46 @@ private struct ShareExtensionCardView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
                         .buttonStyle(.plain)
-
-                        HStack(spacing: 10) {
+                    } else if model.containsIPA {
+                        VStack(spacing: 10) {
                             Button {
-                                onAction(.studio)
+                                onAction(.confirm)
                             } label: {
-                                Label("Tuỳ chỉnh & Ký", systemImage: "slider.horizontal.3")
-                                    .font(.system(size: 13.5, weight: .semibold))
+                                Label("Mở trong T-Sign", systemImage: "bolt.fill")
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundStyle(.white)
                                     .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 11)
-                                    .background(Color.secondary.opacity(0.14))
-                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .padding(.vertical, 14)
+                                    .background(Color(red: 0.02, green: 0.71, blue: 0.83))
+                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                             }
                             .buttonStyle(.plain)
 
-                            Button {
-                                onAction(.import)
-                            } label: {
-                                Label("Chỉ nhập", systemImage: "tray.and.arrow.down")
-                                    .font(.system(size: 13.5, weight: .semibold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 11)
-                                    .background(Color.secondary.opacity(0.14))
-                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            HStack(spacing: 10) {
+                                Button {
+                                    onAction(.studio)
+                                } label: {
+                                    Label("Tuỳ chỉnh & Ký", systemImage: "slider.horizontal.3")
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 11)
+                                        .background(Color.secondary.opacity(0.14))
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    onAction(.import)
+                                } label: {
+                                    Label("Chỉ nhập", systemImage: "tray.and.arrow.down")
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 11)
+                                        .background(Color.secondary.opacity(0.14))
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                 }

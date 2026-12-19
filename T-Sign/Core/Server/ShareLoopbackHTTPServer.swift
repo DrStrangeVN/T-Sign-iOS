@@ -4,9 +4,41 @@ import Foundation
 import Network
 
 public enum IncomingShareMode: String, Codable, Sendable {
+    case confirm
     case install
     case studio
     case `import`
+}
+
+/// Safely invokes Objective-C `-[UIApplication openURL:options:completionHandler:]` using exact
+/// `NSURL` and `@convention(block)` ABI so Share Extensions never crash on `_Block_copy`.
+public enum ShareOpenURLDispatcher {
+    @discardableResult
+    public static func invokeOpenURL(
+        on target: AnyObject,
+        url: URL,
+        options: [String: Any] = [:],
+        completion: @escaping @Sendable (Bool) -> Void
+    ) -> Bool {
+        let selector = NSSelectorFromString("openURL:options:completionHandler:")
+        guard let obj = target as? NSObject, obj.responds(to: selector) else {
+            return false
+        }
+        let imp = obj.method(for: selector)
+        typealias OpenURLIMP = @convention(c) (
+            AnyObject,
+            Selector,
+            NSURL,
+            NSDictionary,
+            (@convention(block) (Bool) -> Void)?
+        ) -> Void
+        let fn = unsafeBitCast(imp, to: OpenURLIMP.self)
+        let block: @convention(block) (Bool) -> Void = { success in
+            completion(success)
+        }
+        fn(obj, selector, url as NSURL, options as NSDictionary, block)
+        return true
+    }
 }
 
 public enum IncomingDeepLink: Equatable, Sendable {
@@ -38,7 +70,7 @@ public enum ShareDeepLinkParser {
                   !token.isEmpty else {
                 return nil
             }
-            let mode = query("mode").flatMap { IncomingShareMode(rawValue: $0.lowercased()) } ?? .install
+            let mode = query("mode").flatMap { IncomingShareMode(rawValue: $0.lowercased()) } ?? .confirm
             let count = query("count").flatMap(Int.init) ?? 1
             return .shareImport(port: port, token: token, mode: mode, expectedCount: max(1, count))
         }
@@ -48,7 +80,7 @@ public enum ShareDeepLinkParser {
                   let targetURL = URL(string: raw) else {
                 return nil
             }
-            let mode = query("mode").flatMap { IncomingShareMode(rawValue: $0.lowercased()) } ?? .install
+            let mode = query("mode").flatMap { IncomingShareMode(rawValue: $0.lowercased()) } ?? .confirm
             return .openURL(targetURL: targetURL, mode: mode)
         }
 
